@@ -26,6 +26,7 @@ impl Runtime{
   "search"=>{let filters:Vec<FilterValue>=serde_json::from_value(args.get("filters").cloned().unwrap_or(json!([])))?;self.search(args["query"].as_str().unwrap_or(""),args["page"].as_i64().unwrap_or(1) as i32,&filters)?},
   "details"=>{let mut value={self.store.data_mut().partial=None;let manga: Manga=serde_json::from_value(merge(serde_json::to_value(Manga::default())?,args["manga"].clone()))?;let rid=self.descriptor(&manga)?;{let updated=self.typed::<Manga>("get_manga_update",&[rid,1,1])?;let mut merged=self.store.data_mut().partial.take().unwrap_or_default();merged.copy_from(updated);serde_json::to_value(merged)?}};let base=self.base_url();normalize_manga(base.as_ref(),&mut value);value},
   "pages"=>{let mut value={let manga:Manga=serde_json::from_value(merge(serde_json::to_value(Manga::default())?,args["manga"].clone()))?;let chapter:Chapter=serde_json::from_value(merge(serde_json::to_value(Chapter::default())?,args["chapter"].clone()))?;let m=self.descriptor(&manga)?;let c=self.descriptor(&chapter)?;let pages:Vec<Page>=self.typed("get_page_list",&[m,c])?;serde_json::to_value(pages.into_iter().map(|p|match p.content{aidoku::PageContent::Url(url,context)=>json!({"url":url,"context":context}),aidoku::PageContent::Text(text)=>json!({"text":text}),aidoku::PageContent::Image(rid)=>json!({"imageId":rid}),aidoku::PageContent::Zip(url,path)=>json!({"zip":url,"path":path})}).collect::<Vec<_>>())?};let base=self.base_url();normalize_pages(base.as_ref(),&mut value);value},
+  "home"=>self.home()?,
   "imageRequest"=>self.image_request_json(args)?,
   "image"=>self.image(args)?,
   "settings"=>{let map=args["values"].as_object().ok_or(anyhow!("Settings must be an object"))?;for (k,v) in map{let val=match v{Value::Bool(v)=>DefaultValue::Bool(*v),Value::Number(n) if n.is_i64()=>DefaultValue::Int(n.as_i64().unwrap() as i32),Value::Number(n)=>DefaultValue::Float(n.as_f64().unwrap_or(0.) as f32),Value::String(v)=>DefaultValue::String(v.clone()),Value::Array(v)=>DefaultValue::StringArray(v.iter().filter_map(|s|s.as_str().map(str::to_owned)).collect()),_=>DefaultValue::Null};self.store.data_mut().defaults.set(k.clone(),val)}json!({"saved":true})},
@@ -39,6 +40,20 @@ impl Runtime{
   let challenge=self.store.data_mut().challenge.take();
   LAST_CHALLENGE.with(|c|*c.borrow_mut()=challenge);
   result
+ }
+ /// The source's home page. Sources may stream it with partial results (a layout, then one section at a time);
+ /// the returned layout wins when it has sections, otherwise the accumulated partial layout is used.
+ fn home(&mut self)->Result<Value>{
+  if !self.has("get_home"){bail!("This source does not provide a home page")}
+  {let env=self.store.data_mut();env.home_partial=None;env.collecting_home=true;}
+  let result=self.typed::<aidoku::HomeLayout>("get_home",&[]);
+  let partial={let env=self.store.data_mut();env.collecting_home=false;env.home_partial.take()};
+  let layout=match result{
+   Ok(layout) if !layout.components.is_empty()=>layout,
+   Ok(layout)=>partial.unwrap_or(layout),
+   Err(error)=>match partial{Some(p) if !p.components.is_empty()=>p,_=>return Err(error)},
+  };
+  let mut value=serde_json::to_value(layout)?;let base=self.base_url();normalize_home(base.as_ref(),&mut value);Ok(value)
  }
  fn has(&self,name:&str)->bool{self.instance.get_func(&self.store,name).is_some()}
  /// Which optional SDK traits the source implements, derived from its wasm exports.
@@ -139,6 +154,31 @@ pub fn normalize_page_result(base:Option<&url::Url>,result:&mut Value){
 pub fn normalize_pages(base:Option<&url::Url>,pages:&mut Value){
  if let Some(list)=pages.as_array_mut(){for page in list{absolutize(base,page,"url");absolutize(base,page,"zip");}}
 }
+/// Merges a streamed home result: a layout replaces the current one; a component replaces the section with the
+/// same title (or is appended), matching how the Aidoku app applies partial home results.
+pub fn apply_home_partial(current:&mut Option<aidoku::HomeLayout>,partial:aidoku::HomePartialResult){
+ match partial{
+  aidoku::HomePartialResult::Layout(layout)=>*current=Some(layout),
+  aidoku::HomePartialResult::Component(component)=>{
+   let layout=current.get_or_insert_with(Default::default);
+   match layout.components.iter().position(|c|c.title==component.title){Some(i)=>layout.components[i]=component,None=>layout.components.push(component)}
+  }
+ }
+}
+/// Resolves every image and link URL inside a home layout (covers, link images, chapter thumbnails, URL links).
+pub fn normalize_home(base:Option<&url::Url>,value:&mut Value){
+ match value{
+  Value::Object(map)=>{
+   for key in ["cover","url","image_url","thumbnail","Url"]{
+    let resolved=map.get(key).and_then(|v|v.as_str()).map(|s|resolve_url(base,s));
+    if let Some(resolved)=resolved{map.insert(key.to_owned(),json!(resolved));}
+   }
+   for (_,child) in map.iter_mut(){normalize_home(base,child)}
+  }
+  Value::Array(items)=>{for item in items{normalize_home(base,item)}}
+  _=>{}
+ }
+}
 thread_local!{static LAST_CHALLENGE:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};}
 /// The bot-protection challenge URL hit by the most recent operation on this thread, if any.
 pub fn take_challenge()->Option<String>{LAST_CHALLENGE.with(|c|c.borrow_mut().take())}
@@ -155,6 +195,48 @@ fn to_png(image:&image::RgbaImage)->Result<Vec<u8>>{let mut data=std::io::Cursor
 
 #[cfg(test)]mod tests{
  use super::*;
+
+ fn component(title:&str,entries:usize)->aidoku::HomeComponent{
+  aidoku::HomeComponent{title:Some(title.into()),subtitle:None,value:aidoku::HomeComponentValue::Scroller{entries:(0..entries).map(|i|aidoku::Link{title:format!("{title} {i}"),..Default::default()}).collect(),listing:None}}
+ }
+ #[test]fn home_partials_merge_like_aidoku(){
+  let mut home=None;
+  apply_home_partial(&mut home,aidoku::HomePartialResult::Layout(aidoku::HomeLayout{components:vec![component("Popular",0),component("Latest",0)]}));
+  apply_home_partial(&mut home,aidoku::HomePartialResult::Component(component("Latest",3)));
+  apply_home_partial(&mut home,aidoku::HomePartialResult::Component(component("New",1)));
+  let home=home.unwrap();
+  assert_eq!(home.components.iter().map(|c|c.title.clone().unwrap()).collect::<Vec<_>>(),["Popular","Latest","New"]);
+  assert!(matches!(&home.components[1].value,aidoku::HomeComponentValue::Scroller{entries,..} if entries.len()==3));
+ }
+ #[test]fn home_urls_are_resolved(){
+  let base=url::Url::parse("https://comix.to/").unwrap();
+  let mut home=json!({"components":[{"title":"Hot","subtitle":null,"value":{"Scroller":{"entries":[
+   {"title":"A","subtitle":null,"image_url":"/images/a.jpg","value":{"Manga":{"key":"a","title":"A","cover":"/images/a.jpg","url":"/title/a"}}},
+   {"title":"Site","subtitle":null,"image_url":null,"value":{"Url":"/news"}}],"listing":null}}}]});
+  normalize_home(Some(&base),&mut home);
+  let entries=&home["components"][0]["value"]["Scroller"]["entries"];
+  assert_eq!(entries[0]["image_url"],json!("https://comix.to/images/a.jpg"));
+  assert_eq!(entries[0]["value"]["Manga"]["cover"],json!("https://comix.to/images/a.jpg"));
+  assert_eq!(entries[0]["value"]["Manga"]["url"],json!("https://comix.to/title/a"));
+  assert_eq!(entries[1]["value"]["Url"],json!("https://comix.to/news"));
+  assert_eq!(entries[1]["image_url"],Value::Null);
+ }
+ #[test]fn home_requires_the_source_to_provide_one(){
+  let root=fixture_with("nohome",r#"{"info":{"id":"en.test"}}"#,SEARCH_OK);
+  let mut runtime=Runtime::load(&root,None,0,Default::default()).unwrap();
+  assert!(runtime.run(&json!({"operation":"home"})).unwrap_err().to_string().contains("home page"));
+  let _=std::fs::remove_dir_all(root);
+ }
+ #[test]fn home_returns_the_sources_layout(){
+  // An empty HomeLayout result buffer: total length 9 (8-byte header + postcard [0 components]).
+  let body=format!(r#"{SEARCH_OK} (data (i32.const 64) "\09\00\00\00\00\00\00\00\00") (func (export "get_home") (result i32) i32.const 64)"#);
+  let root=fixture_with("home",r#"{"info":{"id":"en.test"}}"#,&body);
+  let mut runtime=Runtime::load(&root,None,0,Default::default()).unwrap();
+  assert_eq!(runtime.run(&json!({"operation":"home"})).unwrap(),json!({"components":[]}));
+  let meta=runtime.run(&json!({"operation":"metadata"})).unwrap();
+  assert_eq!(meta["capabilities"]["providesHome"],json!(true));
+  let _=std::fs::remove_dir_all(root);
+ }
 
  // A MangaPageResult result buffer at offset 16: total length 10 (8-byte header + postcard payload [0 entries, has_next_page]).
  const PAGE_HAS_NEXT:&str=r#"(data (i32.const 16) "\0a\00\00\00\00\00\00\00\00\01")"#;

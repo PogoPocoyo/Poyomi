@@ -20,4 +20,4 @@ pub fn sleep(_env: FunctionEnvMut<WasmEnv>, seconds: i32) {
 	std::thread::sleep(std::time::Duration::from_secs(seconds.clamp(0,1) as u64));
 }
 
-pub fn send_partial_result(mut env:FunctionEnvMut<WasmEnv>,value:i32){if value<=0{return}if let Ok(bytes)=env.data().read_item_bytes(&env,value as u32){if let Ok(manga)=postcard::from_bytes::<aidoku::Manga>(&bytes){env.data_mut().partial=Some(manga);}}}
+pub fn send_partial_result(mut env:FunctionEnvMut<WasmEnv>,value:i32){if value<=0{return}if let Ok(bytes)=env.data().read_item_bytes(&env,value as u32){if env.data().collecting_home{if let Ok(partial)=postcard::from_bytes::<aidoku::HomePartialResult>(&bytes){crate::runtime::apply_home_partial(&mut env.data_mut().home_partial,partial);}return}if let Ok(manga)=postcard::from_bytes::<aidoku::Manga>(&bytes){env.data_mut().partial=Some(manga);}}}
