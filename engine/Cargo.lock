@@ -1574,34 +1574,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "685a9ac4b61f4e728e1d2c6a7844609c16527aeb5e6c865915c08e619c16410f"
 
 [[package]]
-name = "poyomi-source-engine"
-version = "0.1.0"
-dependencies = [
- "aidoku",
- "anyhow",
- "base64 0.22.1",
- "boa_engine",
- "bytemuck",
- "chrono",
- "chrono-tz",
- "ego-tree",
- "euclid",
- "font-kit",
- "html5ever",
- "image",
- "postcard",
- "raqote",
- "reqwest",
- "scraper",
- "serde",
- "serde_json",
- "url",
- "wasmi",
- "wat",
- "zip",
-]
-
-[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1908,6 +1880,34 @@ name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
+
+[[package]]
+name = "poyomi-source-engine"
+version = "0.1.0"
+dependencies = [
+ "aidoku",
+ "anyhow",
+ "base64 0.22.1",
+ "boa_engine",
+ "bytemuck",
+ "chrono",
+ "chrono-tz",
+ "ego-tree",
+ "euclid",
+ "font-kit",
+ "html5ever",
+ "image",
+ "postcard",
+ "raqote",
+ "reqwest",
+ "scraper",
+ "serde",
+ "serde_json",
+ "url",
+ "wasmi",
+ "wat",
+ "zip",
+]
 
 [[package]]
 name = "ppv-lite86"
