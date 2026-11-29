@@ -1,0 +1,103 @@
+name: Poyomi IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Poyomi/**'
+      - 'engine/**'
+      - 'scripts/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: poyomi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Rust targets for the Aidoku engine
+        id: toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          if [ "$(uname -m)" = arm64 ]; then rustup target add aarch64-apple-ios-sim; else rustup target add x86_64-apple-ios; fi
+          echo "version=$( { xcodebuild -version; rustc --version; } | shasum -a 256 | cut -c 1-16)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: poyomi-engine-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('engine/Cargo.lock') }}
+
+      - name: Generate Xcode project
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          cd Poyomi && xcodegen generate
+          xcodebuild -version
+
+      - name: Build for iPhone (unsigned, Release)
+        run: |
+          set -o pipefail
+          mkdir -p Poyomi/build
+          xcodebuild -project Poyomi/Poyomi.xcodeproj -scheme Poyomi -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath Poyomi/build/device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee Poyomi/build/device.log | grep -E "error:|error\[|BUILD" || true
+          if ! grep -q "BUILD SUCCEEDED" Poyomi/build/device.log; then
+            echo "::group::Compiler errors"
+            grep -E "error(\[E[0-9]+\])?:|Command PhaseScriptExecution failed|ld: |Undefined symbols" -A2 Poyomi/build/device.log | head -120
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          app=Poyomi/build/device/Build/Products/Release-iphoneos/Poyomi.app
+          test -x "$app/Poyomi"
+          rm -rf Poyomi/build/ipa && mkdir -p Poyomi/build/ipa/Payload Poyomi/Release
+          cp -R "$app" Poyomi/build/ipa/Payload/
+          (cd Poyomi/build/ipa && zip -qry ../../Release/Poyomi-unsigned.ipa Payload)
+          unzip -tq Poyomi/Release/Poyomi-unsigned.ipa
+          lipo -info "$app/Poyomi"
+          shasum -a 256 Poyomi/Release/Poyomi-unsigned.ipa | tee Poyomi/Release/Poyomi-unsigned.ipa.sha256
+
+      - name: Capture simulator screenshots
+        continue-on-error: true
+        timeout-minutes: 30
+        run: ./Poyomi/scripts/capture-screens.sh Poyomi/Release/Screenshots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Poyomi-unsigned-IPA
+          path: |
+            Poyomi/Release/
+            Poyomi/build/device.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish IPA as a GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete latest --cleanup-tag --yes 2>/dev/null || true
+          gh release create latest \
+            Poyomi/Release/Poyomi-unsigned.ipa Poyomi/Release/Poyomi-unsigned.ipa.sha256 \
+            --title "Poyomi (latest build)" --prerelease --target "$GITHUB_SHA" \
+            --notes "Unsigned IPA built from ${GITHUB_SHA::7}. Sign it with your own certificate (Feather, Sideloadly, AltStore). Requires iOS 17+."

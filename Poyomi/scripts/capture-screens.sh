@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Builds Poyomi for the simulator, launches a few states and captures screenshots.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-$ROOT/Release/Screenshots}"
+DERIVED="$ROOT/build/sim"
+mkdir -p "$OUT"
+UDID="$(python3 "$ROOT/scripts/select-simulator.py")"
+xcodebuild -project "$ROOT/Poyomi.xcodeproj" -scheme Poyomi -configuration Debug -sdk iphonesimulator \
+  -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO build -quiet
+APP="$DERIVED/Build/Products/Debug-iphonesimulator/Poyomi.app"
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+xcrun simctl install "$UDID" "$APP"
+BUNDLE=com.pogopocoyo.poyomi
+
+shot() {
+  local name="$1" wait="$2"; shift 2
+  xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
+  xcrun simctl launch "$UDID" "$BUNDLE" "$@" >/dev/null
+  sleep "$wait"
+  xcrun simctl io "$UDID" screenshot "$OUT/$name.png" >/dev/null
+  echo "captured $name"
+}
+
+shot 00-empty 4
+shot 01-library 14 -PoyomiDemo
+shot 02-desk 5 -PoyomiDemo -PoyomiTab desk
+shot 03-insights 5 -PoyomiDemo -PoyomiTab insights
+shot 04-detail 5 -PoyomiDemo -PoyomiOpenBook 3
+shot 05-detail-reading 5 -PoyomiDemo -PoyomiOpenBook 0
+shot 06-add-search 9 -PoyomiDemo -PoyomiAdd -PoyomiSearch "earthsea"
+shot 07-discover-empty 4 -PoyomiDemo -PoyomiTab discover
+# Real Aidoku source through the Rust engine (network): install MangaDex, browse, open a series, read.
+shot 08-discover 45 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex
+shot 09-series 25 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiOpenFirstSeries
+shot 10-reader 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiListingIndex 1 -PoyomiOpenFirstSeries -PoyomiOpenReader
+
+# Screen recording of the library re-deal animation.
+xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
+xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/../poyomi-preview.mp4" >/dev/null 2>&1 &
+REC=$!
+sleep 1
+xcrun simctl launch "$UDID" "$BUNDLE" -PoyomiDemo -PoyomiCycleFilters >/dev/null
+sleep 12
+kill -INT "$REC" 2>/dev/null || true
+wait "$REC" 2>/dev/null || true
+xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "Poyomi"' > "$OUT/../simulator.log" 2>/dev/null || true
+echo "---- app log (filtered) ----"
+grep -iE "error|fault|source|engine" "$OUT/../simulator.log" 2>/dev/null | tail -60 || true

@@ -1,0 +1,229 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Reading status
+
+enum ReadingStatus: String, Codable, CaseIterable, Identifiable {
+    case wantToRead
+    case reading
+    case finished
+    case abandoned
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .wantToRead: "Want to Read"
+        case .reading: "Reading"
+        case .finished: "Finished"
+        case .abandoned: "Set Aside"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .wantToRead: "Later"
+        case .reading: "Reading"
+        case .finished: "Read"
+        case .abandoned: "Paused"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .wantToRead: "bookmark.fill"
+        case .reading: "book.fill"
+        case .finished: "checkmark.seal.fill"
+        case .abandoned: "pause.circle.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .wantToRead: Theme.mist
+        case .reading: Theme.amber
+        case .finished: Theme.sage
+        case .abandoned: Theme.ember
+        }
+    }
+}
+
+// MARK: - Value types
+
+struct RGB: Codable, Hashable {
+    var r: Double
+    var g: Double
+    var b: Double
+
+    var color: Color { Color(red: r, green: g, blue: b) }
+}
+
+struct ReadingSession: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var date: Date
+    var startPage: Int
+    var endPage: Int
+    var duration: TimeInterval
+
+    var pages: Int { max(0, endPage - startPage) }
+}
+
+struct BookNote: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var text: String
+    var page: Int?
+    var isQuote: Bool
+    var date = Date()
+}
+
+struct Shelf: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var symbol: String
+    var hue: Double
+
+    var color: Color { Color(hue: hue, saturation: 0.45, brightness: 0.92) }
+
+    static let symbols = ["sparkles", "moon.stars.fill", "leaf.fill", "flame.fill", "cup.and.saucer.fill",
+                          "globe.europe.africa.fill", "brain.head.profile", "heart.fill", "theatermasks.fill",
+                          "mountain.2.fill", "graduationcap.fill", "wand.and.stars"]
+}
+
+// MARK: - Book
+
+struct Book: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var title: String
+    var authors: [String]
+    var isbn: String?
+    var openLibraryKey: String?
+    var pageCount: Int?
+    var publishYear: Int?
+    var publisher: String?
+    var subjects: [String] = []
+    var summary: String?
+    var coverFile: String?
+    var coverTint: RGB?
+    var coverHue: Double
+    var status: ReadingStatus
+    var currentPage: Int = 0
+    var rating: Int = 0
+    var isFavorite = false
+    var dateAdded = Date()
+    var dateStarted: Date?
+    var dateFinished: Date?
+    var notes: [BookNote] = []
+    var sessions: [ReadingSession] = []
+    var shelfIDs: [UUID] = []
+    /// Set for manga / manhwa / manhua followed through an Aidoku source.
+    var series: SeriesLink?
+
+    init(title: String, authors: [String], status: ReadingStatus = .wantToRead) {
+        self.title = title
+        self.authors = authors
+        self.status = status
+        self.coverHue = Book.stableHue(for: title + authors.joined())
+    }
+
+    static func stableHue(for text: String) -> Double {
+        let sum = text.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
+        return Double(sum % 360) / 360
+    }
+
+    var authorLine: String {
+        authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
+    }
+
+    var isSeries: Bool { series != nil }
+
+    var progress: Double {
+        if status == .finished { return 1 }
+        if let series {
+            guard series.chapterCount > 0 else { return 0 }
+            return min(1, Double(series.readChapters.count) / Double(series.chapterCount))
+        }
+        guard let total = pageCount, total > 0 else { return 0 }
+        return min(1, max(0, Double(currentPage) / Double(total)))
+    }
+
+    var pagesRemaining: Int? {
+        if series != nil { return nil }
+        guard let total = pageCount else { return nil }
+        return max(0, total - currentPage)
+    }
+
+    var tint: Color {
+        coverTint?.color ?? Color(hue: coverHue, saturation: 0.5, brightness: 0.85)
+    }
+
+    var lastActivity: Date {
+        let sessionDate = sessions.map(\.date).max() ?? .distantPast
+        return max(sessionDate, dateStarted ?? .distantPast, dateAdded)
+    }
+
+    var totalReadingTime: TimeInterval { sessions.reduce(0) { $0 + $1.duration } }
+
+    /// Average pages per minute across timed sessions, used to estimate time left.
+    var minutesRemainingEstimate: Int? {
+        let timed = sessions.filter { $0.duration > 60 && $0.pages > 0 }
+        guard let remaining = pagesRemaining, remaining > 0, !timed.isEmpty else { return nil }
+        let pages = timed.reduce(0) { $0 + $1.pages }
+        let minutes = timed.reduce(0) { $0 + $1.duration } / 60
+        guard pages > 0 else { return nil }
+        return Int((Double(remaining) * minutes / Double(pages)).rounded())
+    }
+}
+
+// MARK: - Persistence snapshot
+
+struct LibrarySnapshot: Codable {
+    var books: [Book]
+    var shelves: [Shelf]
+    var yearlyGoal: Int
+}
+
+struct LibraryBackup: Codable {
+    var version = 1
+    var exported = Date()
+    var library: LibrarySnapshot
+    var covers: [String: Data]
+}
+
+// MARK: - Formatting helpers
+
+enum Format {
+    static func duration(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        if minutes > 0 { return "\(minutes)m" }
+        return total > 0 ? "<1m" : "—"
+    }
+
+    static func clock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+
+    static let shortDate: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f
+    }()
+
+    static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f
+    }()
+
+    static func relativeDay(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "Today" }
+        if cal.isDateInYesterday(date) { return "Yesterday" }
+        return shortDate.string(from: date)
+    }
+}

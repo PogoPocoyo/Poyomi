@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/Aidoku/aidoku-rs",
+  "commit": "ae6485e3c14ecd1fd5497d170eae884c68d04a87",
+  "license": "MIT",
+  "changes": "Host functions adapted to Wasmi; bounded networking, native callbacks and persistent state added."
+}

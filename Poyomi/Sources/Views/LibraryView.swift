@@ -1,0 +1,743 @@
+import SwiftUI
+import UIKit
+
+enum LibraryFilter: Hashable {
+    case all
+    case status(ReadingStatus)
+    case comics
+    case favorites
+    case shelf(UUID)
+}
+
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case recent, title, author, rating, progress
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recent: "Recently Active"
+        case .title: "Title"
+        case .author: "Author"
+        case .rating: "Rating"
+        case .progress: "Progress"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .recent: "clock"
+        case .title: "textformat"
+        case .author: "person"
+        case .rating: "star"
+        case .progress: "chart.line.uptrend.xyaxis"
+        }
+    }
+}
+
+struct LibraryView: View {
+    var onAdd: () -> Void
+
+    @Environment(LibraryStore.self) private var library
+    @Environment(\.zoomNamespace) private var zoom
+    @State private var filter: LibraryFilter = .all
+    @AppStorage("librarySort") private var sort: LibrarySort = .recent
+    @AppStorage("libraryGrid") private var gridLayout = true
+    @State private var query = ""
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
+    @State private var showNewShelf = false
+    @State private var newShelfName = ""
+    @State private var shelfToDelete: Shelf?
+    @State private var bookToDelete: Book?
+    @State private var confettiTrigger = 0
+    @State private var dealGeneration = 0
+    @State private var flowFocus: UUID?
+    @Namespace private var lens
+
+    private var columns: Int { max(3, Int((UIScreen.main.bounds.width - 40) / 118)) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                    .padding(.horizontal, 20)
+                if searching {
+                    searchField
+                        .padding(.horizontal, 20)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.95, anchor: .top)),
+                                                removal: .opacity.combined(with: .scale(scale: 0.95, anchor: .top))))
+                }
+                if library.books.isEmpty {
+                    emptyLibrary
+                        .padding(.horizontal, 20)
+                } else {
+                    if filter == .all && query.isEmpty && !continueBooks.isEmpty {
+                        continueFlow
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.9)),
+                                                    removal: .opacity.combined(with: .scale(scale: 0.9)).combined(with: .offset(y: -30))))
+                    }
+                    filterLens
+                    Group {
+                        if filtered.isEmpty {
+                            noResults
+                        } else if gridLayout {
+                            grid
+                        } else {
+                            list
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 130)
+            .animation(.spring(response: 0.55, dampingFraction: 0.82), value: filter)
+        }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .overlay(alignment: .top) { ConfettiBurst(trigger: confettiTrigger).padding(.top, 300) }
+        .task {
+            // Demo/CI: cycle through filters so the re-deal animation can be recorded.
+            guard LaunchOptions.arguments.contains("-PoyomiCycleFilters") else { return }
+            let cycle: [LibraryFilter] = [.status(.reading), .status(.finished), .status(.wantToRead), .all]
+            for next in cycle + cycle {
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                withAnimation(.spring(response: 0.48, dampingFraction: 0.74)) { filter = next }
+            }
+        }
+        .onChange(of: filter) { _, _ in dealGeneration += 1 }
+        .onChange(of: sort) { _, _ in dealGeneration += 1 }
+        .onChange(of: gridLayout) { _, _ in dealGeneration += 1 }
+        .alert("New Shelf", isPresented: $showNewShelf) {
+            TextField("Name", text: $newShelfName)
+            Button("Cancel", role: .cancel) { newShelfName = "" }
+            Button("Create") {
+                let name = newShelfName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty {
+                    let shelf = library.addShelf(named: name)
+                    withAnimation(Theme.spring) { filter = .shelf(shelf.id) }
+                }
+                newShelfName = ""
+            }
+        } message: {
+            Text("Shelves group books any way you like — moods, seasons, book clubs.")
+        }
+        .confirmationDialog("Delete shelf?", isPresented: Binding(get: { shelfToDelete != nil }, set: { if !$0 { shelfToDelete = nil } }),
+                            titleVisibility: .visible, presenting: shelfToDelete) { shelf in
+            Button("Delete “\(shelf.name)”", role: .destructive) {
+                withAnimation(Theme.spring) {
+                    if filter == .shelf(shelf.id) { filter = .all }
+                    library.deleteShelf(shelf.id)
+                }
+            }
+        } message: { _ in
+            Text("Books on this shelf stay in your library.")
+        }
+        .confirmationDialog("Remove book?", isPresented: Binding(get: { bookToDelete != nil }, set: { if !$0 { bookToDelete = nil } }),
+                            titleVisibility: .visible, presenting: bookToDelete) { book in
+            Button("Remove “\(book.title)”", role: .destructive) {
+                withAnimation(Theme.spring) { library.delete(book.id) }
+            }
+        } message: { _ in
+            Text("Its notes and reading history will be deleted too.")
+        }
+    }
+
+    // MARK: Data
+
+    private var continueBooks: [Book] { Array(library.reading.prefix(10)) }
+
+    private var filtered: [Book] {
+        var result = library.books
+        switch filter {
+        case .all: break
+        case .status(let status): result = result.filter { $0.status == status }
+        case .comics: result = result.filter(\.isSeries)
+        case .favorites: result = result.filter(\.isFavorite)
+        case .shelf(let id): result = result.filter { $0.shelfIDs.contains(id) }
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if !trimmed.isEmpty {
+            result = result.filter { book in
+                book.title.lowercased().contains(trimmed)
+                    || book.authors.contains { $0.lowercased().contains(trimmed) }
+                    || book.subjects.contains { $0.lowercased().contains(trimmed) }
+                    || (book.isbn?.contains(trimmed) ?? false)
+            }
+        }
+        switch sort {
+        case .recent: result.sort { $0.lastActivity > $1.lastActivity }
+        case .title: result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .author: result.sort { $0.authorLine.localizedCaseInsensitiveCompare($1.authorLine) == .orderedAscending }
+        case .rating: result.sort { ($0.rating, $0.lastActivity) > ($1.rating, $1.lastActivity) }
+        case .progress: result.sort { $0.progress > $1.progress }
+        }
+        return result
+    }
+
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: return "Good morning"
+        case 12..<17: return "Good afternoon"
+        case 17..<22: return "Good evening"
+        default: return "Late-night reading"
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center) {
+                Text(greeting)
+                    .font(Theme.ui(13, .bold))
+                    .textCase(.uppercase)
+                    .tracking(1.6)
+                    .foregroundStyle(Theme.amber)
+                Spacer()
+                CircleIconButton(symbol: searching ? "xmark" : "magnifyingglass") {
+                    withAnimation(Theme.spring) {
+                        searching.toggle()
+                        if !searching { query = "" }
+                    }
+                    searchFocused = searching
+                }
+                .contentTransition(.symbolEffect(.replace))
+                optionsMenu
+            }
+            // The title shrinks, drifts and blurs away as you scroll.
+            Text("Library")
+                .font(Theme.display(44, .bold))
+                .foregroundStyle(Theme.paper)
+                .visualEffect { content, proxy in
+                    let y: CGFloat = proxy.frame(in: .scrollView).minY
+                    let collapse: CGFloat = min(1, max(0, -y / 140))
+                    let stretch: CGFloat = max(0, y - 70) / 500
+                    let scale: CGFloat = 1 - collapse * 0.28 + stretch
+                    let fade: Double = 1 - Double(collapse) * 0.9
+                    return content
+                        .scaleEffect(scale, anchor: .bottomLeading)
+                        .offset(y: collapse * 26)
+                        .opacity(fade)
+                        .blur(radius: collapse * 7)
+                }
+            if !library.books.isEmpty {
+                HStack(spacing: 6) {
+                    Text("\(library.books.count) titles").contentTransition(.numericText())
+                    Text("·")
+                    Text("\(library.count(.reading)) in progress").contentTransition(.numericText())
+                    Text("·")
+                    Text("\(library.count(.finished)) read").contentTransition(.numericText())
+                }
+                .font(Theme.ui(14, .medium))
+                .foregroundStyle(Theme.secondaryText)
+                .animation(Theme.spring, value: library.books.count)
+            }
+        }
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            Section("Sort by") {
+                Picker("Sort", selection: Binding(get: { sort }, set: { newValue in withAnimation(Theme.spring) { sort = newValue } })) {
+                    ForEach(LibrarySort.allCases) { option in
+                        Label(option.title, systemImage: option.symbol).tag(option)
+                    }
+                }
+            }
+            Section("Layout") {
+                Button { withAnimation(Theme.spring) { gridLayout = true } } label: {
+                    Label("Covers", systemImage: gridLayout ? "checkmark" : "square.grid.3x3")
+                }
+                Button { withAnimation(Theme.spring) { gridLayout = false } } label: {
+                    Label("List", systemImage: gridLayout ? "list.bullet" : "checkmark")
+                }
+            }
+            Section {
+                Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus.rectangle.on.rectangle") }
+                if library.books.isEmpty {
+                    Button { library.loadSamples() } label: { Label("Load Sample Library", systemImage: "sparkles") }
+                }
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.paper)
+                .frame(width: 42, height: 42)
+                .glassBackground(Circle())
+                .contentShape(Circle())
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.tertiaryText)
+            TextField("Title, author, subject or ISBN", text: $query)
+                .font(Theme.ui(16))
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button { withAnimation(.snappy) { query = "" } } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryText)
+                }
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 50)
+        .glassBackground(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .animation(.snappy, value: query.isEmpty)
+    }
+
+    // MARK: Continue cover-flow
+
+    private var focusedFlowBook: Book? {
+        continueBooks.first { $0.id == flowFocus } ?? continueBooks.first
+    }
+
+    private var continueFlow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Pick up where you left off").sectionTitle()
+                .padding(.horizontal, 20)
+            GeometryReader { geo in
+                let cardWidth: CGFloat = 132
+                let margin = max(0, (geo.size.width - cardWidth) / 2)
+                ZStack {
+                    if let focused = focusedFlowBook {
+                        Ellipse()
+                            .fill(focused.tint.opacity(0.5))
+                            .frame(width: 300, height: 200)
+                            .blur(radius: 60)
+                            .offset(y: -10)
+                            .animation(.easeInOut(duration: 0.7), value: focused.id)
+                    }
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 4) {
+                            ForEach(continueBooks) { book in
+                                NavigationLink(value: Route.book(book.id)) {
+                                    FlowCard(book: book, width: cardWidth, zoom: zoom)
+                                }
+                                .buttonStyle(PressableStyle(scale: 0.94))
+                                .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                    content
+                                        .rotation3DEffect(.degrees(phase.value * -58), axis: (x: 0, y: 1, z: 0),
+                                                          anchor: phase.value < 0 ? .trailing : .leading, perspective: 0.45)
+                                        .scaleEffect(1 - abs(phase.value) * 0.22)
+                                        .offset(x: phase.value * -26, y: abs(phase.value) * 12)
+                                        .opacity(1 - abs(phase.value) * 0.35)
+                                }
+                                .id(book.id)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .contentMargins(.horizontal, margin, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollPosition(id: $flowFocus)
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+                }
+            }
+            .frame(height: 262)
+            .onChange(of: flowFocus) { _, _ in Haptics.select() }
+
+            if let focused = focusedFlowBook {
+                VStack(spacing: 6) {
+                    Text(focused.title)
+                        .font(Theme.display(19, .bold))
+                        .foregroundStyle(Theme.paper)
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        ProgressBar(value: focused.progress, tint: focused.tint, height: 4)
+                            .frame(width: 90)
+                        Text(flowCaption(focused))
+                            .font(Theme.ui(12, .semibold))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .id(focused.id)
+                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
+                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: focused.id)
+            }
+        }
+    }
+
+    private func flowCaption(_ book: Book) -> String {
+        if let series = book.series {
+            return series.lastChapterTitle ?? "\(series.readChapters.count)/\(series.chapterCount) chapters"
+        }
+        return "\(Int((book.progress * 100).rounded()))% · \(book.authors.first ?? "")"
+    }
+
+    // MARK: Filter lens
+
+    private var filterLens: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    lensItem(.all, title: "All", symbol: "square.stack.fill", count: library.books.count, tint: Theme.paper)
+                    ForEach([ReadingStatus.reading, .wantToRead, .finished, .abandoned]) { status in
+                        let count = library.count(status)
+                        if count > 0 || status != .abandoned {
+                            lensItem(.status(status), title: status.title, symbol: status.symbol, count: count, tint: status.color)
+                        }
+                    }
+                    if library.books.contains(where: \.isSeries) {
+                        lensItem(.comics, title: "Comics", symbol: "square.stack.3d.up.fill",
+                                 count: library.books.filter(\.isSeries).count, tint: Theme.ember)
+                    }
+                    if library.books.contains(where: \.isFavorite) {
+                        lensItem(.favorites, title: "Favorites", symbol: "heart.fill",
+                                 count: library.books.filter(\.isFavorite).count, tint: Theme.ember)
+                    }
+                    ForEach(library.shelves) { shelf in
+                        lensItem(.shelf(shelf.id), title: shelf.name, symbol: shelf.symbol, count: library.books(on: shelf).count, tint: shelf.color)
+                            .contextMenu {
+                                Button(role: .destructive) { shelfToDelete = shelf } label: { Label("Delete Shelf", systemImage: "trash") }
+                            }
+                    }
+                    Button { showNewShelf = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(width: 40, height: 40)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("New shelf")
+                }
+                .padding(5)
+                .glassBackground(Capsule())
+                .padding(.horizontal, 20)
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: filter) { _, newValue in
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { proxy.scrollTo(newValue, anchor: .center) }
+            }
+        }
+    }
+
+    private func lensItem(_ value: LibraryFilter, title: String, symbol: String, count: Int, tint: Color) -> some View {
+        let selected = filter == value
+        return Button {
+            guard !selected else { return }
+            Haptics.select()
+            withAnimation(.spring(response: 0.48, dampingFraction: 0.74)) { filter = value }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .bold))
+                    .symbolEffect(.bounce.up.byLayer, value: selected)
+                if selected {
+                    Text(title)
+                        .font(Theme.ui(14, .bold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.5, anchor: .leading)),
+                                                removal: .opacity.animation(.easeOut(duration: 0.08))))
+                }
+                Text("\(count)")
+                    .font(Theme.ui(12, .bold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(count)))
+                    .opacity(selected ? 0.7 : 0.55)
+            }
+            .foregroundStyle(selected ? Theme.ink : tint.opacity(0.9))
+            .padding(.horizontal, selected ? 16 : 12)
+            .frame(height: 40)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(tint.gradient)
+                        .shadow(color: tint.opacity(0.5), radius: 12, y: 4)
+                        .matchedGeometryEffect(id: "lens", in: lens)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle(scale: 0.9))
+        .id(value)
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Content
+
+    private var grid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns), spacing: 26) {
+            ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
+                NavigationLink(value: Route.book(book.id)) {
+                    BookTile(book: book, zoom: zoom)
+                }
+                .buttonStyle(LiftStyle())
+                .contextMenu { contextActions(for: book) }
+                .dealIn(index, columns: columns, generation: dealGeneration)
+                .transition(.asymmetric(insertion: .identity, removal: .scale(scale: 0.5).combined(with: .opacity)))
+                .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                    content
+                        .rotation3DEffect(.degrees(phase.value * 32), axis: (x: 1, y: 0, z: 0),
+                                          anchor: phase.value > 0 ? .top : .bottom, perspective: 0.6)
+                        .scaleEffect(1 - abs(phase.value) * 0.12)
+                        .opacity(1 - abs(phase.value) * 0.5)
+                }
+            }
+        }
+        .animation(.spring(response: 0.5, dampingFraction: 0.8), value: filtered.map(\.id))
+    }
+
+    private var list: some View {
+        LazyVStack(spacing: 12) {
+            ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
+                NavigationLink(value: Route.book(book.id)) {
+                    BookRow(book: book, zoom: zoom)
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .contextMenu { contextActions(for: book) }
+                .dealIn(index, columns: 1, generation: dealGeneration)
+                .transition(.asymmetric(insertion: .identity, removal: .move(edge: .leading).combined(with: .opacity)))
+                .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                    content
+                        .rotation3DEffect(.degrees(phase.value * 24), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+                        .opacity(phase.isIdentity ? 1 : 0.5)
+                        .scaleEffect(phase.isIdentity ? 1 : 0.95)
+                }
+            }
+        }
+        .animation(.spring(response: 0.5, dampingFraction: 0.82), value: filtered.map(\.id))
+    }
+
+    @ViewBuilder
+    private func contextActions(for book: Book) -> some View {
+        Section("Status") {
+            ForEach(ReadingStatus.allCases) { status in
+                Button {
+                    let finished = library.setStatus(book.id, status)
+                    if finished { Haptics.success(); confettiTrigger += 1 } else { Haptics.tap() }
+                } label: {
+                    Label(status.title, systemImage: book.status == status ? "checkmark" : status.symbol)
+                }
+            }
+        }
+        Button {
+            library.update(book.id) { $0.isFavorite.toggle() }
+        } label: {
+            Label(book.isFavorite ? "Remove Favorite" : "Favorite", systemImage: book.isFavorite ? "heart.slash" : "heart")
+        }
+        if !library.shelves.isEmpty {
+            Menu {
+                ForEach(library.shelves) { shelf in
+                    Button { library.toggle(shelf.id, for: book.id) } label: {
+                        Label(shelf.name, systemImage: book.shelfIDs.contains(shelf.id) ? "checkmark" : shelf.symbol)
+                    }
+                }
+            } label: { Label("Shelves", systemImage: "rectangle.stack") }
+        }
+        Button(role: .destructive) { bookToDelete = book } label: { Label("Remove", systemImage: "trash") }
+    }
+
+    private var noResults: some View {
+        VStack(spacing: 12) {
+            Image(systemName: query.isEmpty ? "tray" : "text.magnifyingglass")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Theme.tertiaryText)
+                .symbolEffect(.pulse)
+            Text(query.isEmpty ? "Nothing here yet" : "No matches for “\(query)”")
+                .font(Theme.display(20))
+                .foregroundStyle(Theme.paper)
+            Text(query.isEmpty ? "Titles you add to this view will appear here." : "Try another title, author or subject.")
+                .font(Theme.ui(14))
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 60)
+        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+    }
+
+    private var emptyLibrary: some View {
+        VStack(spacing: 22) {
+            FloatingCoverStack()
+                .padding(.top, 40)
+            VStack(spacing: 8) {
+                Text("A shelf awaits")
+                    .font(Theme.display(28, .bold))
+                    .foregroundStyle(Theme.paper)
+                Text("Search millions of books, scan a barcode, follow manga and manhwa from your sources, or add anything by hand.")
+                    .font(Theme.ui(15))
+                    .foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+            VStack(spacing: 12) {
+                Button { onAdd() } label: { Label("Add your first book", systemImage: "plus") }
+                    .buttonStyle(PrimaryButtonStyle())
+                Button {
+                    Haptics.soft()
+                    withAnimation(Theme.spring) { library.loadSamples() }
+                } label: { Label("Explore a sample library", systemImage: "sparkles") }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .staggered(0)
+    }
+}
+
+/// Book tiles lift and tilt toward you while pressed.
+struct LiftStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .rotation3DEffect(.degrees(configuration.isPressed ? 8 : 0), axis: (x: 1, y: -0.4, z: 0), perspective: 0.5)
+            .brightness(configuration.isPressed ? 0.04 : 0)
+            .animation(.spring(response: 0.3, dampingFraction: 0.55), value: configuration.isPressed)
+    }
+}
+
+/// A cover with a glossy floor reflection, used in the "continue" cover-flow.
+private struct FlowCard: View {
+    let book: Book
+    let width: CGFloat
+    let zoom: Namespace.ID?
+
+    var body: some View {
+        VStack(spacing: 3) {
+            CoverView(book: book, cornerRadius: 10)
+                .frame(width: width)
+                .zoomSource(book.id, in: zoom)
+                .overlay(alignment: .bottom) {
+                    if book.status == .reading {
+                        ProgressBar(value: book.progress, tint: book.tint, height: 3)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 8)
+                    }
+                }
+            CoverView(book: book, cornerRadius: 10, shadow: false)
+                .frame(width: width)
+                .scaleEffect(x: 1, y: -1)
+                .frame(height: 46, alignment: .top)
+                .clipped()
+                .mask(LinearGradient(colors: [.white.opacity(0.4), .clear], startPoint: .top, endPoint: .bottom))
+                .opacity(0.55)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+// MARK: - Book tile & row
+
+struct BookTile: View {
+    let book: Book
+    let zoom: Namespace.ID?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CoverView(book: book)
+                .zoomSource(book.id, in: zoom)
+                .overlay(alignment: .topTrailing) {
+                    if book.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(6)
+                            .background(Circle().fill(Theme.ember))
+                            .padding(5)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let series = book.series {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.stack.3d.up.fill").font(.system(size: 8, weight: .bold))
+                            Text(series.chapterCount > 0 ? "\(series.readChapters.count)/\(series.chapterCount)" : "Series")
+                                .font(Theme.ui(10, .bold))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .padding(5)
+                    } else if book.status == .finished && book.rating > 0 {
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill").font(.system(size: 8, weight: .bold))
+                            Text("\(book.rating)").font(Theme.ui(10, .bold))
+                        }
+                        .foregroundStyle(Theme.ink)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.amber))
+                        .padding(5)
+                    }
+                }
+            if book.status == .reading {
+                ProgressBar(value: book.progress, tint: book.tint, height: 3)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(book.title)
+                    .font(Theme.display(14, .semibold))
+                    .foregroundStyle(Theme.paper)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(book.authorLine)
+                    .font(Theme.ui(12))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct BookRow: View {
+    let book: Book
+    let zoom: Namespace.ID?
+
+    var body: some View {
+        HStack(spacing: 14) {
+            CoverView(book: book, cornerRadius: 5)
+                .frame(width: 58)
+                .zoomSource(book.id, in: zoom)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(book.title)
+                    .font(Theme.display(16, .semibold))
+                    .foregroundStyle(Theme.paper)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(book.series.map { "\(book.authorLine) · \($0.sourceName)" } ?? book.authorLine)
+                    .font(Theme.ui(13))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    StatusPill(status: book.status)
+                    if book.status == .reading, book.pageCount != nil || book.isSeries {
+                        Text("\(Int(book.progress * 100))%")
+                            .font(Theme.ui(12, .bold))
+                            .foregroundStyle(book.tint)
+                    }
+                    if book.rating > 0 {
+                        HStack(spacing: 1) {
+                            ForEach(0..<book.rating, id: \.self) { _ in
+                                Image(systemName: "star.fill").font(.system(size: 8))
+                            }
+                        }
+                        .foregroundStyle(Theme.amber)
+                    }
+                }
+                if book.status == .reading {
+                    ProgressBar(value: book.progress, tint: book.tint, height: 3)
+                        .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.tertiaryText)
+        }
+        .card(padding: 12, radius: 20)
+        .contentShape(Rectangle())
+    }
+}

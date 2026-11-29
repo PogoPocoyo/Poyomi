@@ -1,0 +1,370 @@
+import SwiftUI
+
+/// Browse manga, manhwa and manhua from installed Aidoku sources.
+struct DiscoverView: View {
+    @Environment(SourceManager.self) private var sources
+    @Environment(LibraryStore.self) private var library
+    @State private var listings: [SourceListing] = []
+    @State private var listing: SourceListing?
+    @State private var query = ""
+    @State private var submittedQuery = ""
+    @State private var results: [SourceManga] = []
+    @State private var page = 1
+    @State private var hasNextPage = false
+    @State private var loading = false
+    @State private var loadingMore = false
+    @State private var errorMessage: String?
+    @State private var generation = 0
+    @State private var showManager = false
+    @State private var websiteURL: URL?
+    @FocusState private var searchFocused: Bool
+    @Namespace private var sourcePill
+    @Namespace private var listingPill
+
+    private var source: InstalledSource? { sources.selectedSource }
+    private var reloadKey: String { "\(source?.key ?? "")|\(listing?.id ?? "")|\(submittedQuery)" }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                    .padding(.horizontal, 20)
+                if sources.installed.isEmpty {
+                    onboarding
+                        .padding(.horizontal, 20)
+                } else {
+                    sourcePicker
+                    searchField
+                        .padding(.horizontal, 20)
+                    if submittedQuery.isEmpty && listings.count > 1 {
+                        listingPicker
+                    }
+                    content
+                        .padding(.horizontal, 20)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 130)
+        }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.immediately)
+        .refreshable { await reload() }
+        .task(id: reloadKey) { await reload() }
+        .task(id: source?.key) { await loadListings() }
+        .sheet(isPresented: $showManager) { SourceManagerView() }
+        .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
+            SourceWebsiteView(url: item.url)
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Manga · Manhwa · Manhua")
+                    .font(Theme.ui(13, .bold))
+                    .textCase(.uppercase)
+                    .tracking(1.6)
+                    .foregroundStyle(Theme.ember)
+                Spacer()
+                if let base = source?.baseURL, let url = URL(string: base) {
+                    CircleIconButton(symbol: "globe") { websiteURL = url }
+                        .accessibilityLabel("Open website")
+                }
+                CircleIconButton(symbol: "puzzlepiece.extension.fill") { showManager = true }
+                    .accessibilityLabel("Manage sources")
+            }
+            Text("Discover")
+                .font(Theme.display(42, .bold))
+                .foregroundStyle(Theme.paper)
+            Text(sources.installed.isEmpty ? "Powered by Aidoku sources" : "\(sources.installed.count) \(sources.installed.count == 1 ? "source" : "sources") installed")
+                .font(Theme.ui(14, .medium))
+                .foregroundStyle(Theme.secondaryText)
+        }
+    }
+
+    private var onboarding: some View {
+        VStack(spacing: 20) {
+            ZStack {
+                ForEach(0..<3, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(colors: [[Theme.ember, Theme.amber, Theme.mist][index].opacity(0.85), Theme.inkRaised],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 96, height: 136)
+                        .overlay(Image(systemName: ["sparkles", "book.pages.fill", "puzzlepiece.extension.fill"][index])
+                            .font(.system(size: 30, weight: .semibold)).foregroundStyle(.white.opacity(0.9)))
+                        .rotationEffect(.degrees(Double(index - 1) * 14))
+                        .offset(x: CGFloat(index - 1) * 58, y: index == 1 ? -10 : 6)
+                        .shadow(color: .black.opacity(0.4), radius: 14, y: 10)
+                        .zIndex(index == 1 ? 1 : 0)
+                }
+            }
+            .frame(height: 170)
+            .padding(.top, 20)
+            VStack(spacing: 8) {
+                Text("Bring your sources")
+                    .font(Theme.display(26, .bold))
+                    .foregroundStyle(Theme.paper)
+                Text("Install Aidoku-compatible sources from community repositories to browse, follow and read manga, manhwa and manhua right inside Poyomi.")
+                    .font(Theme.ui(15))
+                    .foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+            }
+            Button { showManager = true } label: { Label("Browse sources", systemImage: "puzzlepiece.extension.fill") }
+                .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
+            Text("Poyomi doesn't host or provide any content. Sources are third-party plugins you choose to install.")
+                .font(Theme.ui(12))
+                .foregroundStyle(Theme.tertiaryText)
+                .multilineTextAlignment(.center)
+        }
+        .card(padding: 22, radius: 30)
+        .staggered(0)
+    }
+
+    // MARK: Pickers
+
+    private var sourcePicker: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(sources.installed) { item in
+                    let selected = item.key == source?.key
+                    Button {
+                        guard !selected else { return }
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
+                            sources.select(item)
+                            listing = nil
+                            submittedQuery = ""
+                            query = ""
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            SourceIcon(url: item.iconURL, name: item.name, size: 26)
+                            Text(item.name)
+                                .font(Theme.ui(14, .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(selected ? Theme.ink : Theme.paper)
+                        .padding(.leading, 6)
+                        .padding(.trailing, 14)
+                        .frame(height: 40)
+                        .background {
+                            if selected {
+                                Capsule().fill(Theme.paper).matchedGeometryEffect(id: "source", in: sourcePill)
+                            } else {
+                                Capsule().fill(Color.white.opacity(0.06)).overlay(Capsule().strokeBorder(Theme.hairline))
+                            }
+                        }
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.ember)
+            TextField("Search \(source?.name ?? "source")", text: $query)
+                .font(Theme.ui(16))
+                .foregroundStyle(Theme.paper)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .onSubmit { submittedQuery = query.trimmingCharacters(in: .whitespaces) }
+            if !query.isEmpty || !submittedQuery.isEmpty {
+                Button {
+                    withAnimation(.snappy) {
+                        query = ""
+                        submittedQuery = ""
+                    }
+                } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryText) }
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 50)
+        .glassBackground(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .animation(.snappy, value: query.isEmpty)
+    }
+
+    private var listingPicker: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 18) {
+                ForEach(listings) { item in
+                    let selected = item.id == (listing ?? listings.first)?.id
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { listing = item }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Text(item.name)
+                                .font(Theme.ui(15, selected ? .bold : .medium))
+                                .foregroundStyle(selected ? Theme.paper : Theme.tertiaryText)
+                            ZStack {
+                                Capsule().fill(Color.clear).frame(height: 3)
+                                if selected {
+                                    Capsule().fill(Theme.accentGradient).frame(height: 3)
+                                        .matchedGeometryEffect(id: "listing", in: listingPill)
+                                }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 22)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    // MARK: Results
+
+    @ViewBuilder
+    private var content: some View {
+        if loading && results.isEmpty {
+            LazyVGrid(columns: columns, spacing: 22) {
+                ForEach(0..<9, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                        .aspectRatio(2 / 3, contentMode: .fit)
+                        .overlay(ShimmerOverlay().clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
+                        .staggered(index, delayStep: 0.04)
+                }
+            }
+        } else if let errorMessage, results.isEmpty {
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 32, weight: .light))
+                    .foregroundStyle(Theme.ember)
+                Text(errorMessage)
+                    .font(Theme.ui(14))
+                    .foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button("Retry") { Task { await reload() } }
+                        .buttonStyle(SecondaryButtonStyle())
+                    if let base = source?.baseURL, let url = URL(string: base) {
+                        Button("Open website") { websiteURL = url }
+                            .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 40)
+        } else if results.isEmpty && !loading {
+            Text(submittedQuery.isEmpty ? "This listing is empty." : "No results for “\(submittedQuery)”.")
+                .font(Theme.ui(15))
+                .foregroundStyle(Theme.secondaryText)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 50)
+        } else if let source {
+            LazyVGrid(columns: columns, spacing: 24) {
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, manga in
+                    NavigationLink(value: Route.series(SeriesRoute(sourceKey: source.key, manga: manga))) {
+                        MangaTile(sourceKey: source.key, manga: manga,
+                                  inLibrary: library.book(forSeries: source.key, mangaKey: manga.key) != nil)
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.93))
+                    .dealIn(index, columns: 3, generation: generation)
+                    .onAppear {
+                        if index >= results.count - 4 { Task { await loadMore() } }
+                    }
+                }
+            }
+            if loadingMore {
+                ProgressView().tint(Theme.amber).frame(maxWidth: .infinity).padding(.top, 20)
+            }
+        }
+    }
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: 100, maximum: 170), spacing: 14, alignment: .top)]
+    }
+
+    // MARK: Loading
+
+    private func loadListings() async {
+        guard let source else { return }
+        listings = (try? await sources.metadata(for: source))?.listings ?? []
+    }
+
+    private func reload() async {
+        guard let source else { return }
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            let result = try await fetch(source, page: 1)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                results = result.entries
+                page = 1
+                hasNextPage = result.hasNextPage
+                generation += 1
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            results = []
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadMore() async {
+        guard let source, hasNextPage, !loadingMore, !loading else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        if let result = try? await fetch(source, page: page + 1) {
+            let known = Set(results.map(\.key))
+            results += result.entries.filter { !known.contains($0.key) }
+            page += 1
+            hasNextPage = result.hasNextPage && !result.entries.isEmpty
+        } else {
+            hasNextPage = false
+        }
+    }
+
+    private func fetch(_ source: InstalledSource, page: Int) async throws -> MangaPageResult {
+        if !submittedQuery.isEmpty {
+            return try await sources.search(source, query: submittedQuery, page: page)
+        }
+        return try await sources.list(source, listing: listing ?? listings.first, page: page)
+    }
+}
+
+struct IdentifiedURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+struct MangaTile: View {
+    let sourceKey: String
+    let manga: SourceManga
+    var inLibrary = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SourceCoverView(sourceKey: sourceKey, manga: manga)
+                .overlay(alignment: .topTrailing) {
+                    if inLibrary {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.ink)
+                            .padding(6)
+                            .background(Circle().fill(Theme.amber))
+                            .padding(5)
+                    }
+                }
+            Text(manga.title)
+                .font(Theme.display(13, .semibold))
+                .foregroundStyle(Theme.paper)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
+        .contentShape(Rectangle())
+    }
+}

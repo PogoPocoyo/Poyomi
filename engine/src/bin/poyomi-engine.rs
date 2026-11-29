@@ -1,0 +1,2 @@
+use std::io::{self,BufRead};
+fn main(){for line in io::stdin().lock().lines(){let Ok(line)=line else{continue};let result=std::panic::catch_unwind(||->anyhow::Result<serde_json::Value>{let input:serde_json::Value=serde_json::from_str(&line)?;poyomi_source_engine::runtime::request(&input,None,0)});println!("{}",match result{Ok(Ok(value))=>serde_json::json!({"result":value}),Ok(Err(e))=>serde_json::json!({"error":e.to_string()}),Err(_)=>serde_json::json!({"error":"Runtime panic"})});}}
