@@ -2,7 +2,7 @@
 
 A personal library for iPhone and iPad — books, manga, manhwa and manhua in one place. Written natively in SwiftUI, dark and typographic, with motion that follows your fingers.
 
-**Download:** grab `Poyomi-unsigned.ipa` from the [latest release](../../releases/latest). It's unsigned: sign and install it with Feather, Sideloadly or AltStore using your own certificate. Requires iOS 17 or later.
+**Download:** grab `Poyomi-unsigned.ipa` from the [latest release](https://github.com/PogoPocoyo/Poyomi/releases/tag/latest). It's unsigned: sign and install it with Feather, Sideloadly or AltStore using your own certificate. Requires iOS 17 or later.
 
 ## Features
 
