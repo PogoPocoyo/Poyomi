@@ -5,7 +5,7 @@ import UIKit
 @Observable
 final class ReaderModel {
     enum Phase: Equatable { case loading, ready, failed(String) }
-    enum PageState: Equatable { case waiting, loaded, failed(String) }
+    enum PageState: Equatable { case waiting, loading, loaded, failed(String) }
 
     private(set) var phase: Phase = .loading
     private(set) var pages: [SourcePage] = []
@@ -41,23 +41,36 @@ final class ReaderModel {
 
     func retry(_ index: Int, source: InstalledSource, sources: SourceManager) {
         guard states.indices.contains(index) else { return }
-        states[index] = .waiting
+        states[index] = .loading
         Task { await fetch(index, source: source, sources: sources) }
     }
 
     func cancel() { task?.cancel() }
 
+    /// Loads pages with a few concurrent downloads, always picking the waiting page nearest the reader's position
+    /// (pages ahead first). Images are fetched by URLSession, so the engine thread stays free for other requests.
     private func fetchAll(source: InstalledSource, sources: SourceManager) async {
-        while !Task.isCancelled {
-            let pending = states.indices.filter { states[$0] == .waiting }
-            guard !pending.isEmpty else { return }
-            let anchor = priority
-            let next = pending.min { lhs, rhs in
-                let l = lhs >= anchor ? lhs - anchor : (anchor - lhs) * 4
-                let r = rhs >= anchor ? rhs - anchor : (anchor - rhs) * 4
-                return l < r
-            } ?? pending[0]
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<3 {
+                group.addTask { await self.worker(source: source, sources: sources) }
+            }
+        }
+    }
+
+    private func worker(source: InstalledSource, sources: SourceManager) async {
+        while !Task.isCancelled, let next = nextPending() {
+            states[next] = .loading
             await fetch(next, source: source, sources: sources)
+        }
+    }
+
+    private func nextPending() -> Int? {
+        let pending = states.indices.filter { states[$0] == .waiting }
+        let anchor = priority
+        return pending.min { lhs, rhs in
+            let l = lhs >= anchor ? lhs - anchor : (anchor - lhs) * 4
+            let r = rhs >= anchor ? rhs - anchor : (anchor - rhs) * 4
+            return l < r
         }
     }
 

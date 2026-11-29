@@ -43,6 +43,9 @@ jobs:
             engine/target
           key: poyomi-engine-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('engine/Cargo.lock') }}
 
+      - name: Engine tests
+        run: cargo test --locked --manifest-path engine/Cargo.toml --lib
+
       - name: Generate Xcode project
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -75,6 +78,15 @@ jobs:
           lipo -info "$app/Poyomi"
           shasum -a 256 Poyomi/Release/Poyomi-unsigned.ipa | tee Poyomi/Release/Poyomi-unsigned.ipa.sha256
 
+      - name: Unit tests (iOS Simulator)
+        run: |
+          set -o pipefail
+          UDID="$(python3 Poyomi/scripts/select-simulator.py)"
+          xcodebuild test -project Poyomi/Poyomi.xcodeproj -scheme Poyomi -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath Poyomi/build/sim CODE_SIGNING_ALLOWED=NO 2>&1 | tee Poyomi/build/tests.log \
+            | grep -E "Test Case .*(passed|failed)|error:|Executed|TEST (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" Poyomi/build/tests.log
+
       - name: Capture simulator screenshots
         continue-on-error: true
         timeout-minutes: 30
@@ -87,6 +99,7 @@ jobs:
           path: |
             Poyomi/Release/
             Poyomi/build/device.log
+            Poyomi/build/tests.log
           if-no-files-found: warn
           retention-days: 30
 

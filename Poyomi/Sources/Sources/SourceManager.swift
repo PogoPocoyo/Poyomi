@@ -21,6 +21,8 @@ final class SourceManager {
     private(set) var showAdultSources = false
     private(set) var selectedSourceKey: String?
 
+    /// Listings per installed source key, published so views never pair one source with another's listings.
+    private(set) var listingsBySource: [String: [SourceListing]] = [:]
     @ObservationIgnored private var metadataCache: [String: SourceMetadata] = [:]
     @ObservationIgnored private var detailsCache: [String: SourceManga] = [:]
     @ObservationIgnored private let stateURL: URL
@@ -156,6 +158,8 @@ final class SourceManager {
             "sourceID": source.sourceID,
         ], as: AnyDecodable.self)
         metadataCache[record.key] = nil
+        listingsBySource[record.key] = nil
+        detailsCache = detailsCache.filter { !$0.key.hasPrefix(record.key + "|") }
         installed.removeAll { $0.key == record.key }
         installed.append(record)
         installed.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -167,35 +171,76 @@ final class SourceManager {
         try? FileManager.default.removeItem(at: directory(for: source))
         installed.removeAll { $0.key == source.key }
         metadataCache[source.key] = nil
+        listingsBySource[source.key] = nil
         if selectedSourceKey == source.key { selectedSourceKey = installed.first?.key }
         persist()
     }
 
     // MARK: Source operations
 
-    private func runRequest(_ source: InstalledSource, _ fields: [String: Any]) -> [String: Any] {
+    /// Runs one engine operation for a source, logging what was asked, how long it took and how it ended.
+    private func perform<T: Decodable>(_ source: InstalledSource, _ operation: String, _ fields: [String: Any] = [:],
+                                       as type: T.Type, detail: String = "") async throws -> EngineReply<T> {
         var request = fields
         request["op"] = "run"
+        request["operation"] = operation
         request["directory"] = directory(for: source).path
-        return request
+        let started = Date()
+        let label = detail.isEmpty ? operation : "\(operation) \(detail)"
+        do {
+            let reply = try await SourceEngine.shared.runDetailed(request, as: type)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            SourceLog.logger.debug("\(source.sourceID, privacy: .public) \(label, privacy: .public) ok in \(ms)ms")
+            if let challenge = reply.challenge {
+                SourceLog.logger.notice("\(source.sourceID, privacy: .public) \(label, privacy: .public) hit a bot check at \(challenge.absoluteString, privacy: .public)")
+            }
+            return reply
+        } catch is CancellationError {
+            SourceLog.logger.debug("\(source.sourceID, privacy: .public) \(label, privacy: .public) cancelled")
+            throw CancellationError()
+        } catch {
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            SourceLog.logger.error("\(source.sourceID, privacy: .public) \(label, privacy: .public) failed after \(ms)ms: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
     }
 
     func metadata(for source: InstalledSource) async throws -> SourceMetadata {
         if let cached = metadataCache[source.key] { return cached }
-        let metadata = try await SourceEngine.shared.run(runRequest(source, ["operation": "metadata"]), as: SourceMetadata.self)
+        let metadata = try await perform(source, "metadata", as: SourceMetadata.self).value
         metadataCache[source.key] = metadata
+        listingsBySource[source.key] = metadata.listings ?? []
         return metadata
     }
 
+    /// The source's listings: static ones from source.json followed by dynamic ones, exactly as the engine reports them.
+    func listings(for source: InstalledSource) async throws -> [SourceListing] {
+        try await metadata(for: source).listings ?? []
+    }
+
+    /// Loads one page for a browse plan. An empty result caused by a bot check is reported as a challenge.
+    func browse(_ source: InstalledSource, plan: BrowsePlan, page: Int) async throws -> MangaPageResult {
+        let reply: EngineReply<MangaPageResult>
+        switch plan {
+        case .listing(let listing):
+            reply = try await perform(source, "list", ["listing": SourceEngine.jsonObject(listing), "page": page],
+                                      as: MangaPageResult.self, detail: "listing=\(listing.id) page=\(page)")
+        case .search(let query):
+            reply = try await perform(source, "search", ["query": query, "page": page, "filters": [Any]()],
+                                      as: MangaPageResult.self, detail: "query=\(query.isEmpty ? "<browse>" : query) page=\(page)")
+        }
+        if reply.value.entries.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
+        return reply.value
+    }
+
+    /// Lists a source. Passing no listing lets the engine choose the source's own default (first listing, else browse).
     func list(_ source: InstalledSource, listing: SourceListing?, page: Int) async throws -> MangaPageResult {
-        var fields: [String: Any] = ["operation": "list", "page": page]
-        if let listing { fields["listing"] = SourceEngine.jsonObject(listing) }
-        return try await SourceEngine.shared.run(runRequest(source, fields), as: MangaPageResult.self)
+        if let listing { return try await browse(source, plan: .listing(listing), page: page) }
+        return try await perform(source, "list", ["page": page], as: MangaPageResult.self, detail: "default page=\(page)").value
     }
 
     func search(_ source: InstalledSource, query: String, page: Int) async throws -> MangaPageResult {
-        try await SourceEngine.shared.run(runRequest(source, ["operation": "search", "query": query, "page": page, "filters": [Any]()]),
-                                          as: MangaPageResult.self)
+        try await browse(source, plan: .search(query), page: page)
     }
 
     func cachedDetails(_ source: String, _ manga: SourceManga) -> SourceManga? {
@@ -205,61 +250,127 @@ final class SourceManager {
     func details(_ source: InstalledSource, manga: SourceManga, refresh: Bool = false) async throws -> SourceManga {
         let cacheKey = source.key + "|" + manga.key
         if !refresh, let cached = detailsCache[cacheKey] { return cached }
-        var result = try await SourceEngine.shared.run(
-            runRequest(source, ["operation": "details", "manga": SourceEngine.jsonObject(manga.withoutChapters)]), as: SourceManga.self)
+        let reply = try await perform(source, "details", ["manga": SourceEngine.jsonObject(manga.withoutChapters)],
+                                      as: SourceManga.self, detail: manga.key)
+        var result = reply.value
         if result.title.isEmpty { result.title = manga.title }
         if result.cover == nil { result.cover = manga.cover }
+        if (result.chapters ?? []).isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
         detailsCache[cacheKey] = result
         return result
     }
 
     func pages(_ source: InstalledSource, manga: SourceManga, chapter: SourceChapter) async throws -> [SourcePage] {
-        try await SourceEngine.shared.run(runRequest(source, [
-            "operation": "pages",
+        let reply = try await perform(source, "pages", [
             "manga": SourceEngine.jsonObject(manga.withoutChapters),
             "chapter": SourceEngine.jsonObject(chapter),
-        ]), as: [SourcePage].self)
+        ], as: [SourcePage].self, detail: chapter.key)
+        if reply.value.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
+        return reply.value
     }
 
-    /// Image bytes for a page or cover, using the source's own request headers and image processors.
+    /// Image bytes for a page or cover, loaded the way the Aidoku app does: the source builds the request
+    /// (`get_image_request`, or a plain GET), Poyomi adds a user agent and stored cookies and fetches it concurrently.
+    /// Images the source must process (or that only exist inside the engine) go through the engine pipeline instead.
     func imageData(_ source: InstalledSource, page: SourcePage, kind: String = "page") async throws -> Data {
         let cacheKey = [source.key, page.url ?? "", page.zip ?? "", page.path ?? "", page.imageId.map { String($0) } ?? "",
                         (page.context ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&"), kind]
             .joined(separator: "|")
         if let cached = SourceImageCache.data(for: cacheKey) { return cached }
-        var fields: [String: Any] = ["operation": "image", "kind": kind]
-        if let url = page.url { fields["url"] = url }
-        if let context = page.context { fields["context"] = context }
-        if let imageID = page.imageId { fields["imageId"] = imageID }
-        if let zip = page.zip { fields["zip"] = zip }
-        if let path = page.path { fields["path"] = path }
-        let image = try await SourceEngine.shared.run(runRequest(source, fields), as: EngineImage.self)
-        guard image.mime.hasPrefix("image/"), let data = Data(base64Encoded: image.data) else {
-            throw SourceError.engine("The site returned something other than an image. Open the website to pass its check, then retry.")
+
+        let capabilities = (try? await metadata(for: source))?.capabilities ?? SourceCapabilities()
+        let processes = kind == "page" ? capabilities.processesPages : capabilities.processesCovers
+        let data: Data
+        if let url = page.url, page.imageId == nil, page.zip == nil, !processes {
+            var fields: [String: Any] = ["url": url]
+            if let context = page.context { fields["context"] = context }
+            let spec = try await perform(source, "imageRequest", fields, as: ImageRequestSpec.self, detail: kind).value
+            data = try await fetchImage(spec, source: source)
+        } else {
+            var fields: [String: Any] = ["kind": kind]
+            if let url = page.url { fields["url"] = url }
+            if let context = page.context { fields["context"] = context }
+            if let imageID = page.imageId { fields["imageId"] = imageID }
+            if let zip = page.zip { fields["zip"] = zip }
+            if let path = page.path { fields["path"] = path }
+            let reply = try await perform(source, "image", fields, as: EngineImage.self, detail: kind)
+            guard reply.value.mime.hasPrefix("image/"), let decoded = Data(base64Encoded: reply.value.data) else {
+                if let challenge = reply.challenge { throw SourceError.challenge(challenge) }
+                throw SourceError.engine("The site returned something other than an image.")
+            }
+            data = decoded
         }
         SourceImageCache.store(data, for: cacheKey)
         return data
     }
 
-    /// Cover art: tries a plain request first (fast, parallel), then falls back to the source's image pipeline.
-    func coverData(_ sourceKey: String, url: String) async -> Data? {
-        let cacheKey = "cover|" + url
-        if let cached = SourceImageCache.data(for: cacheKey) { return cached }
-        let source = self.source(sourceKey)
-        if let requestURL = URL(string: url) {
-            var request = URLRequest(url: requestURL, timeoutInterval: 20)
-            request.setValue(SourceHost.userAgent, forHTTPHeaderField: "User-Agent")
-            if let base = source?.baseURL { request.setValue(base.hasSuffix("/") ? base : base + "/", forHTTPHeaderField: "Referer") }
-            if let result = try? await SourceEngine.shared.host.session.data(for: request),
-               (result.1 as? HTTPURLResponse)?.statusCode == 200, UIImage(data: result.0) != nil {
-                SourceImageCache.store(result.0, for: cacheKey)
-                return result.0
-            }
+    private func fetchImage(_ spec: ImageRequestSpec, source: InstalledSource) async throws -> Data {
+        guard var request = ImageRequestBuilder.request(for: spec) else {
+            throw SourceError.engine("The source gave an invalid image address: \(spec.url)")
         }
-        guard let source, !Task.isCancelled,
-              let data = try? await imageData(source, page: SourcePage(url: url), kind: "cover") else { return nil }
-        SourceImageCache.store(data, for: cacheKey)
-        return data
+        ImageRequestBuilder.applyDefaults(&request, userAgent: SourceHost.userAgent,
+                                          storedCookies: request.url.flatMap { HTTPCookieStorage.shared.cookies(for: $0) } ?? [])
+        let (data, response) = try await SourceEngine.shared.host.session.data(for: request)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if (200..<300).contains(status), UIImage(data: data) != nil { return data }
+        let finalURL = http?.url ?? request.url
+        if ChallengeDetector.isChallenge(status: status, headers: http?.allHeaderFields ?? [:], body: data), let finalURL {
+            SourceLog.logger.notice("\(source.sourceID, privacy: .public) image hit a bot check at \(finalURL.absoluteString, privacy: .public)")
+            throw SourceError.challenge(finalURL)
+        }
+        SourceLog.logger.error("\(source.sourceID, privacy: .public) image \(spec.url, privacy: .public) returned HTTP \(status) (\(data.count) bytes, not an image)")
+        throw SourceError.engine("The image couldn't be loaded (HTTP \(status)).")
+    }
+
+    /// Cover art for a series on an installed source, cached on disk.
+    func coverData(_ sourceKey: String, url: String) async -> Data? {
+        guard let source = self.source(sourceKey), !url.isEmpty else { return nil }
+        return try? await imageData(source, page: SourcePage(url: url), kind: "cover")
+    }
+}
+
+/// Builds URLRequests for source images, mirroring the Aidoku app: keep the source's headers, add a user agent
+/// when missing, and merge stored cookies (e.g. Cloudflare clearance) without overriding cookies the source set.
+enum ImageRequestBuilder {
+    static func request(for spec: ImageRequestSpec) -> URLRequest? {
+        guard let url = URL(string: spec.url), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = spec.method ?? "GET"
+        for (key, value) in spec.headers ?? [:] { request.setValue(value, forHTTPHeaderField: key) }
+        if let body = spec.body { request.httpBody = Data(base64Encoded: body) }
+        return request
+    }
+
+    static func applyDefaults(_ request: inout URLRequest, userAgent: String, storedCookies: [HTTPCookie]) {
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        request.httpShouldHandleCookies = false
+        let existing = request.value(forHTTPHeaderField: "Cookie") ?? ""
+        let existingNames = Set(existing.split(separator: ";").compactMap { $0.split(separator: "=").first?.trimmingCharacters(in: .whitespaces) })
+        let extra = storedCookies.filter { !existingNames.contains($0.name) }.map { "\($0.name)=\($0.value)" }
+        let merged = ([existing.trimmingCharacters(in: .whitespaces)].filter { !$0.isEmpty } + extra).joined(separator: "; ")
+        if !merged.isEmpty { request.setValue(merged, forHTTPHeaderField: "Cookie") }
+    }
+}
+
+/// Recognises bot-protection interstitials (same rules as the engine's `is_challenge`).
+enum ChallengeDetector {
+    static func isChallenge(status: Int, headers: [AnyHashable: Any], body: Data) -> Bool {
+        func header(_ name: String) -> String {
+            for (key, value) in headers where "\(key)".lowercased() == name { return "\(value)".lowercased() }
+            return ""
+        }
+        if header("cf-mitigated") == "challenge" { return true }
+        guard [403, 429, 503].contains(status) else { return false }
+        let head = String(decoding: body.prefix(32 * 1024), as: UTF8.self).lowercased()
+        if head.contains("captcha") { return true }
+        guard header("content-type").contains("html") else { return false }
+        let server = header("server")
+        if server.contains("cloudflare") || server.contains("ddos-guard") { return true }
+        return ["just a moment", "challenge-platform", "cf-browser-verification", "/cdn-cgi/challenge",
+                "attention required! | cloudflare", "ddos-guard", "security check"].contains { head.contains($0) }
     }
 }
 

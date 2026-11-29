@@ -1,12 +1,20 @@
 import Foundation
 import UIKit
 import WebKit
+import os
+
+/// Diagnostics for source operations: `log stream --predicate 'subsystem == "com.pogopocoyo.poyomi"'`.
+enum SourceLog {
+    static let logger = Logger(subsystem: "com.pogopocoyo.poyomi", category: "sources")
+}
 
 enum SourceError: LocalizedError {
     case engine(String)
     case invalidResponse
     case notInstalled
     case download(String)
+    /// The site answered with a bot check (Cloudflare, DDoS-Guard, a WAF captcha) instead of content.
+    case challenge(URL)
 
     var errorDescription: String? {
         switch self {
@@ -14,7 +22,15 @@ enum SourceError: LocalizedError {
         case .invalidResponse: "The source returned a response Poyomi couldn't read."
         case .notInstalled: "This source is no longer installed."
         case .download(let message): message
+        case .challenge(let url):
+            "\(url.host ?? "The site") is asking for a quick browser check. Open the website, complete it, then try again."
         }
+    }
+
+    /// Where the user should go to pass a challenge: the root of the site that issued it.
+    var challengeSite: URL? {
+        guard case .challenge(let url) = self, let scheme = url.scheme, let host = url.host else { return nil }
+        return URL(string: "\(scheme)://\(host)/")
     }
 }
 
@@ -52,6 +68,43 @@ private final class EngineThread: Thread {
 private struct Envelope<T: Decodable>: Decodable {
     var result: T?
     var error: String?
+    var challenge: String?
+}
+
+/// An engine result plus the bot-protection challenge the source hit while producing it, if any.
+struct EngineReply<T> {
+    var value: T
+    var challenge: URL?
+}
+
+/// Tracks one queued engine request so a cancelled Swift task never runs (or stops running) source code.
+private final class EngineJob: @unchecked Sendable {
+    enum State { case pending, running, finished, cancelled }
+    private let lock = NSLock()
+    private var state = State.pending
+
+    /// Returns false when the job was cancelled before it started.
+    func start() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard state == .pending else { return false }
+        state = .running
+        return true
+    }
+
+    func finish() {
+        lock.lock(); defer { lock.unlock() }
+        if state == .running { state = .finished }
+    }
+
+    /// Returns true when the job was already executing and the engine must be interrupted.
+    func cancel() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        switch state {
+        case .pending: state = .cancelled; return false
+        case .running: state = .cancelled; return true
+        case .finished, .cancelled: return false
+        }
+    }
 }
 
 /// Swift front-end for `poyomi_engine_request` (engine), which runs Aidoku `.aix` sources in Wasmi.
@@ -64,27 +117,51 @@ final class SourceEngine: @unchecked Sendable {
     private init() { thread.start() }
 
     func run<T: Decodable>(_ request: [String: Any], as type: T.Type) async throws -> T {
+        try await runDetailed(request, as: type).value
+    }
+
+    /// Runs a request on the engine thread. If the calling task is cancelled the request is skipped when still queued,
+    /// or interrupted when already running, so stale screens don't hold up the single interpreter thread.
+    func runDetailed<T: Decodable>(_ request: [String: Any], as type: T.Type) async throws -> EngineReply<T> {
         try Task.checkCancellation()
         let payload = try JSONSerialization.data(withJSONObject: request)
         let host = self.host
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
-            thread.submit {
-                let text = String(decoding: payload, as: UTF8.self)
-                let context = Unmanaged.passUnretained(host).toOpaque()
-                let raw = text.withCString { poyomi_engine_request($0, poyomiHostCallback, context) }
-                guard let raw else {
-                    continuation.resume(throwing: SourceError.invalidResponse)
-                    return
+        let job = EngineJob()
+        let data: Data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                thread.submit {
+                    guard job.start() else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    defer { job.finish() }
+                    let text = String(decoding: payload, as: UTF8.self)
+                    let context = Unmanaged.passUnretained(host).toOpaque()
+                    let raw = text.withCString { poyomi_engine_request($0, poyomiHostCallback, context) }
+                    guard let raw else {
+                        continuation.resume(throwing: SourceError.invalidResponse)
+                        return
+                    }
+                    let output = Data(String(cString: raw).utf8)
+                    poyomi_engine_free(raw)
+                    continuation.resume(returning: output)
                 }
-                let output = Data(String(cString: raw).utf8)
-                poyomi_engine_free(raw)
-                continuation.resume(returning: output)
+            }
+        } onCancel: {
+            if job.cancel() {
+                poyomi_engine_cancel()
+                host.cancelAll()
             }
         }
         let envelope = try JSONDecoder().decode(Envelope<T>.self, from: data)
-        if let error = envelope.error { throw SourceError.engine(error) }
+        let challenge = envelope.challenge.flatMap { URL(string: $0) }
+        if let error = envelope.error {
+            if error == "Cancelled" { throw CancellationError() }
+            if let challenge { throw SourceError.challenge(challenge) }
+            throw SourceError.engine(error)
+        }
         guard let result = envelope.result else { throw SourceError.invalidResponse }
-        return result
+        return EngineReply(value: result, challenge: challenge)
     }
 
     func cancelCurrent() {
@@ -224,7 +301,10 @@ final class SourceHost: @unchecked Sendable {
             let deadline = Date().addingTimeInterval(30)
             while Date() < deadline {
                 let loading = onMain { finish in finish(["loading": self.webViews[identifier]?.isLoading ?? false]) }
-                if (loading["loading"] as? Bool) != true { return [:] }
+                if (loading["loading"] as? Bool) != true {
+                    syncCookiesFromWebViews()
+                    return [:]
+                }
                 Thread.sleep(forTimeInterval: 0.1)
             }
             return ["error": "Source browser timed out"]
@@ -257,7 +337,10 @@ final class SourceHost: @unchecked Sendable {
                 web.stopLoading()
                 web.removeFromSuperview()
                 self.webViews[identifier] = nil
-                finish([:])
+                Task { @MainActor in
+                    await SourceHost.syncWebCookies()
+                    finish([:])
+                }
             case "webview.load":
                 guard let url = URL(string: request["url"] as? String ?? ""), ["http", "https"].contains(url.scheme ?? "") else {
                     finish(["error": "Invalid source browser URL"])
@@ -317,6 +400,17 @@ final class SourceHost: @unchecked Sendable {
                 }
             default:
                 finish(["error": "Unsupported source browser operation"])
+            }
+        }
+    }
+
+    /// Web views keep cookies (e.g. Cloudflare clearance, WAF passes) in WebKit's store; source requests and image
+    /// downloads go through URLSession. Copy them across so both see the same session. Runs on the engine thread.
+    private func syncCookiesFromWebViews() {
+        _ = onMain(timeout: 5) { finish in
+            Task { @MainActor in
+                await SourceHost.syncWebCookies()
+                finish([:])
             }
         }
     }

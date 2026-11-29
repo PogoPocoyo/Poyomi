@@ -4,8 +4,11 @@ import SwiftUI
 struct DiscoverView: View {
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
-    @State private var listings: [SourceListing] = []
-    @State private var listing: SourceListing?
+    /// The listing the user picked, remembered per source key so a listing is never sent to a different source.
+    @State private var selectedListingIDs: [String: String] = [:]
+    /// The request the visible results belong to.
+    @State private var loadedContext: BrowseContext?
+    @State private var challengeSite: URL?
     @State private var query = ""
     @State private var submittedQuery = ""
     @State private var results: [SourceManga] = []
@@ -22,7 +25,16 @@ struct DiscoverView: View {
     @Namespace private var listingPill
 
     private var source: InstalledSource? { sources.selectedSource }
-    private var reloadKey: String { "\(source?.key ?? "")|\(listing?.id ?? "")|\(submittedQuery)" }
+    private var context: BrowseContext? {
+        source.map { BrowseContext(sourceKey: $0.key, listingID: selectedListingIDs[$0.key], query: submittedQuery) }
+    }
+    /// Listings of the selected source only (static + dynamic, as reported by the engine).
+    private var listings: [SourceListing] { source.flatMap { sources.listingsBySource[$0.key] } ?? [] }
+    private var activeListingID: String? {
+        guard let context else { return nil }
+        if let id = context.listingID, listings.contains(where: { $0.id == id }) { return id }
+        return listings.first?.id
+    }
 
     var body: some View {
         ScrollView {
@@ -49,8 +61,7 @@ struct DiscoverView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await reload() }
-        .task(id: reloadKey) { await reload() }
-        .task(id: source?.key) { await loadListings() }
+        .task(id: context) { await reload() }
         .sheet(isPresented: $showManager) { SourceManagerView() }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
             SourceWebsiteView(url: item.url)
@@ -134,7 +145,6 @@ struct DiscoverView: View {
                         Haptics.select()
                         withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
                             sources.select(item)
-                            listing = nil
                             submittedQuery = ""
                             query = ""
                         }
@@ -195,10 +205,11 @@ struct DiscoverView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 18) {
                 ForEach(listings) { item in
-                    let selected = item.id == (listing ?? listings.first)?.id
+                    let selected = item.id == activeListingID
                     Button {
                         Haptics.select()
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { listing = item }
+                        guard let source else { return }
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { selectedListingIDs[source.key] = item.id }
                     } label: {
                         VStack(spacing: 6) {
                             Text(item.name)
@@ -248,7 +259,7 @@ struct DiscoverView: View {
                 HStack(spacing: 10) {
                     Button("Retry") { Task { await reload() } }
                         .buttonStyle(SecondaryButtonStyle())
-                    if let base = source?.baseURL, let url = URL(string: base) {
+                    if let url = challengeSite ?? source?.baseURL.flatMap({ URL(string: $0) }) {
                         Button("Open website") { websiteURL = url }
                             .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
                     }
@@ -288,51 +299,57 @@ struct DiscoverView: View {
 
     // MARK: Loading
 
-    private func loadListings() async {
-        guard let source else { return }
-        listings = (try? await sources.metadata(for: source))?.listings ?? []
-    }
-
+    /// Loads the first page for the current context. The source's own listings are loaded first, so the request
+    /// always pairs this source with one of its listings (or an empty search when it has none).
     private func reload() async {
-        guard let source else { return }
+        guard let source, let ctx = context else { return }
+        if loadedContext?.sourceKey != ctx.sourceKey {
+            // Never show one source's results under another source.
+            results = []
+            errorMessage = nil
+        }
         loading = true
         errorMessage = nil
-        defer { loading = false }
+        challengeSite = nil
+        defer { if context == ctx { loading = false } }
         do {
-            let result = try await fetch(source, page: 1)
-            guard !Task.isCancelled else { return }
+            let listings = try await sources.listings(for: source)
+            let plan = BrowsePlan.make(query: ctx.query, selectedListingID: ctx.listingID, listings: listings)
+            let result = try await sources.browse(source, plan: plan, page: 1)
+            guard !Task.isCancelled, context == ctx else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 results = result.entries
                 page = 1
                 hasNextPage = result.hasNextPage
+                loadedContext = ctx
                 generation += 1
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, context == ctx, !(error is CancellationError) else { return }
             results = []
+            loadedContext = ctx
             errorMessage = error.localizedDescription
+            challengeSite = (error as? SourceError)?.challengeSite
         }
     }
 
     private func loadMore() async {
-        guard let source, hasNextPage, !loadingMore, !loading else { return }
+        guard let source, let ctx = loadedContext, ctx == context, hasNextPage, !loadingMore, !loading else { return }
         loadingMore = true
         defer { loadingMore = false }
-        if let result = try? await fetch(source, page: page + 1) {
+        let plan = BrowsePlan.make(query: ctx.query, selectedListingID: ctx.listingID, listings: sources.listingsBySource[source.key] ?? [])
+        do {
+            let result = try await sources.browse(source, plan: plan, page: page + 1)
+            // The user may have switched source, listing or query while this page loaded.
+            guard context == ctx, loadedContext == ctx else { return }
             let known = Set(results.map(\.key))
             results += result.entries.filter { !known.contains($0.key) }
             page += 1
             hasNextPage = result.hasNextPage && !result.entries.isEmpty
-        } else {
+        } catch {
+            guard context == ctx, !(error is CancellationError) else { return }
             hasNextPage = false
         }
-    }
-
-    private func fetch(_ source: InstalledSource, page: Int) async throws -> MangaPageResult {
-        if !submittedQuery.isEmpty {
-            return try await sources.search(source, query: submittedQuery, page: page)
-        }
-        return try await sources.list(source, listing: listing ?? listings.first, page: page)
     }
 }
 

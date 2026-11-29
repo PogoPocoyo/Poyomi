@@ -128,6 +128,20 @@ struct SourceListing: Codable, Hashable, Identifiable {
     var id: String
     var name: String
     var kind: String?
+
+    init(id: String, name: String? = nil, kind: String? = nil) {
+        self.id = id
+        self.name = name ?? id
+        self.kind = kind
+    }
+
+    /// Sources may declare listings with only an id (Comix: `{"id": "Trending Webtoon"}`); the name then defaults to it.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+    }
 }
 
 struct MangaPageResult: Decodable {
@@ -151,8 +165,70 @@ struct SourceMetadata: Decodable {
 
     var info: Info?
     var listings: [SourceListing]?
+    var capabilities: SourceCapabilities?
+    var baseUrl: String?
 
-    var baseURL: String? { info?.url ?? info?.urls?.first }
+    var baseURL: String? { baseUrl ?? info?.url ?? info?.urls?.first }
+}
+
+/// Optional SDK features a source implements, as reported by the engine from its wasm exports.
+struct SourceCapabilities: Decodable, Equatable {
+    var providesListings = false
+    var dynamicListings = false
+    var providesHome = false
+    var providesImageRequests = false
+    var processesPages = false
+    var processesCovers = false
+    var providesBaseUrl = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func flag(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) ?? false }
+        providesListings = flag(.providesListings)
+        dynamicListings = flag(.dynamicListings)
+        providesHome = flag(.providesHome)
+        providesImageRequests = flag(.providesImageRequests)
+        processesPages = flag(.processesPages)
+        processesCovers = flag(.processesCovers)
+        providesBaseUrl = flag(.providesBaseUrl)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case providesListings, dynamicListings, providesHome, providesImageRequests, processesPages, processesCovers, providesBaseUrl
+    }
+}
+
+/// An image request built by the source (`get_image_request`) or a plain GET, with the URL already absolute.
+struct ImageRequestSpec: Decodable, Equatable {
+    var url: String
+    var method: String?
+    var headers: [String: String]?
+    var body: String?
+}
+
+/// What Discover should load for a source. Aidoku's rule: a non-empty query searches; otherwise the selected listing
+/// (if it belongs to this source), else the source's first listing; a source without listings is browsed by an
+/// empty search. A listing id from another source can never be sent.
+enum BrowsePlan: Equatable {
+    case listing(SourceListing)
+    case search(String)
+
+    static func make(query: String, selectedListingID: String?, listings: [SourceListing]) -> BrowsePlan {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return .search(trimmed) }
+        if let selectedListingID, let selected = listings.first(where: { $0.id == selectedListingID }) { return .listing(selected) }
+        if let first = listings.first { return .listing(first) }
+        return .search("")
+    }
+}
+
+/// Identifies one Discover request. Responses are only applied while the screen still shows the same context.
+struct BrowseContext: Hashable {
+    var sourceKey: String
+    var listingID: String?
+    var query: String
 }
 
 struct EngineImage: Decodable {
