@@ -1,0 +1,20 @@
+name: Source diagnostics
+on:
+  push:
+    branches: ['diagnostics/**']
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: diag-${{ hashFiles('engine/Cargo.lock') }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev >/dev/null
+      - run: cargo build --locked --release --manifest-path engine/Cargo.toml --bin poyomi-engine
+      - run: mkdir -p work && python3 diagnostics/probe_sources.py engine/target/release/poyomi-engine work
