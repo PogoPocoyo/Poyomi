@@ -186,6 +186,40 @@ private let poyomiHostCallback: PoyomiHostCallback = { input, context in
     return strdup(String(decoding: data, as: UTF8.self))
 }
 
+/// Tracks the navigations a source starts in a hidden web view, so `webview.wait` returns only once they finish.
+@MainActor
+final class NavigationTracker: NSObject, WKNavigationDelegate {
+    private var pending: Set<ObjectIdentifier> = []
+    private(set) var lastError: String?
+
+    var isLoading: Bool { !pending.isEmpty }
+
+    func began(_ navigation: WKNavigation?) {
+        guard let navigation else { return }
+        pending.insert(ObjectIdentifier(navigation))
+    }
+
+    private func ended(_ navigation: WKNavigation?) {
+        if let navigation { pending.remove(ObjectIdentifier(navigation)) } else { pending.removeAll() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ended(navigation) }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        lastError = error.localizedDescription
+        SourceLog.logger.error("Source web view navigation failed: \(error.localizedDescription, privacy: .public)")
+        ended(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        lastError = error.localizedDescription
+        SourceLog.logger.error("Source web view navigation failed to start: \(error.localizedDescription, privacy: .public)")
+        ended(navigation)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { pending.removeAll() }
+}
+
 private final class Box<Value> {
     var value: Value
     init(_ value: Value) { self.value = value }
@@ -208,6 +242,7 @@ final class SourceHost: @unchecked Sendable {
     private var tasks: [URLSessionTask] = []
     private var cancelled = false
     @MainActor private var webViews: [Int: WKWebView] = [:]
+    @MainActor private var navigations: [Int: NavigationTracker] = [:]
     @MainActor private var nextWebViewID = 1000
 
     func cancelAll() {
@@ -300,7 +335,12 @@ final class SourceHost: @unchecked Sendable {
         if operation == "webview.wait" {
             let deadline = Date().addingTimeInterval(30)
             while Date() < deadline {
-                let loading = onMain { finish in finish(["loading": self.webViews[identifier]?.isLoading ?? false]) }
+                // A load counts as finished only when WebKit reports the navigation done: right after load/loadHTMLString
+                // `isLoading` is still false because the navigation hasn't started yet.
+                let loading = onMain { finish in
+                    let tracker = self.navigations[identifier]
+                    finish(["loading": (tracker?.isLoading ?? false) || (self.webViews[identifier]?.isLoading ?? false)])
+                }
                 if (loading["loading"] as? Bool) != true {
                     syncCookiesFromWebViews()
                     return [:]
@@ -315,6 +355,7 @@ final class SourceHost: @unchecked Sendable {
                     self.webViews[oldest]?.stopLoading()
                     self.webViews[oldest]?.removeFromSuperview()
                     self.webViews[oldest] = nil
+                    self.navigations[oldest] = nil
                 }
                 let configuration = WKWebViewConfiguration()
                 configuration.websiteDataStore = .default()
@@ -322,9 +363,12 @@ final class SourceHost: @unchecked Sendable {
                 web.customUserAgent = SourceHost.userAgent
                 web.alpha = 0.01
                 web.isUserInteractionEnabled = false
+                let tracker = NavigationTracker()
+                web.navigationDelegate = tracker
                 Self.keyWindow?.insertSubview(web, at: 0)
                 self.nextWebViewID += 1
                 self.webViews[self.nextWebViewID] = web
+                self.navigations[self.nextWebViewID] = tracker
                 finish(["id": self.nextWebViewID])
                 return
             }
@@ -337,6 +381,7 @@ final class SourceHost: @unchecked Sendable {
                 web.stopLoading()
                 web.removeFromSuperview()
                 self.webViews[identifier] = nil
+                self.navigations[identifier] = nil
                 Task { @MainActor in
                     await SourceHost.syncWebCookies()
                     finish([:])
@@ -349,23 +394,27 @@ final class SourceHost: @unchecked Sendable {
                 var urlRequest = URLRequest(url: url)
                 for (key, value) in request["headers"] as? [String: String] ?? [:] { urlRequest.setValue(value, forHTTPHeaderField: key) }
                 if let body = request["body"] as? String { urlRequest.httpBody = Data(base64Encoded: body) }
-                web.load(urlRequest)
+                self.navigations[identifier]?.began(web.load(urlRequest))
                 finish([:])
             case "webview.html":
-                web.loadHTMLString(request["html"] as? String ?? "", baseURL: URL(string: request["url"] as? String ?? ""))
+                self.navigations[identifier]?.began(web.loadHTMLString(request["html"] as? String ?? "", baseURL: URL(string: request["url"] as? String ?? "")))
                 finish([:])
             case "webview.eval":
                 let script = request["script"] as? String ?? ""
                 let literal = (try? JSONSerialization.data(withJSONObject: [script])).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
                 web.evaluateJavaScript("String(eval(\(literal)[0]))") { value, error in
+                    if let error { SourceLog.logger.error("Source web view script failed: \(error.localizedDescription, privacy: .public)") }
                     finish(error.map { ["error": $0.localizedDescription] } ?? ["value": value.map { "\($0)" } ?? ""])
                 }
             case "webview.evalAsync":
-                web.callAsyncJavaScript("return String(await eval(code));", arguments: ["code": request["script"] as? String ?? ""],
+                // Indirect eval runs the source's code in global scope, as evaluateJavaScript does for webview.eval.
+                web.callAsyncJavaScript("return String(await (0, eval)(code));", arguments: ["code": request["script"] as? String ?? ""],
                                         in: nil, in: .page) { result in
                     switch result {
                     case .success(let value): finish(["value": "\(value)"])
-                    case .failure(let error): finish(["error": error.localizedDescription])
+                    case .failure(let error):
+                        SourceLog.logger.error("Source web view async script failed: \(error.localizedDescription, privacy: .public)")
+                        finish(["error": error.localizedDescription])
                     }
                 }
             case "webview.script":
