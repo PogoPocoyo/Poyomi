@@ -8,6 +8,7 @@ A personal library for iPhone and iPad — books, manga, manhwa and manhua in on
 
 - **Library**: a collapsing parallax title, a 3D "pick up where you left off" cover-flow with reflections, and a glass filter lens (status, comics, favourites, your shelves). Covers flip and deal in whenever you change the filter, sort or layout, and tilt as they scroll. Long-press a cover for quick actions.
 - **Manga, manhwa & manhua via Aidoku sources**: install Aidoku-compatible `.aix` sources from community repositories (or add your own repository URL), browse their listings, search, open series, add them to your library and read. Runs real Aidoku packages in a Rust/Wasm engine (`engine/`).
+- **Source home pages**: sources that provide one (Comix, Weeb Central, MangaDex…) open on their own home page in Discover — featured carousels, latest-chapter lists, rows with "See all", ranked lists, banners and filter shortcuts — with the source's listings as tabs beside it.
 - **Reader**: vertical webtoon scroll, or paged right-to-left / left-to-right with pinch and double-tap zoom. Controls hide automatically, there's a page scrubber and chapter skipping, and pages load in priority order around your position. Finished chapters count as reading sessions, so stats and streaks include comics.
 - **Add books** three ways: search the free [Open Library](https://openlibrary.org) catalogue by title, author or ISBN; scan the ISBN barcode with the camera; or enter the details yourself with a cover photo. Books without artwork get a cover designed from their title.
 - **Book page**: a cover you can tilt in 3D with a sliding glare, a backdrop tinted from the cover's colours, status switcher, progress ring, rating, description, subjects, shelves, notes and quotes, and a reading log.
@@ -33,7 +34,7 @@ scripts/           build-engine.sh — Xcode build phase that compiles the engin
 
 ```
 SwiftUI views ──► SourceManager (@MainActor)
-                    │  repositories, install/update/remove, metadata/list/search/details/pages/image
+                    │  repositories, install/update/remove, metadata/home/list/search/details/pages/image
                     ▼
                  SourceEngine ── one dedicated thread ──► poyomi_engine_request (Rust, engine/)
                                                             │ runs the source's main.wasm in Wasmi
@@ -71,6 +72,7 @@ Bundle identifier: `com.pogopocoyo.poyomi`.
 | `-PoyomiInstallSource multi.mangadex` | Install a source from the default repositories and select it |
 | `-PoyomiListingIndex N` | With the above, use the source's Nth listing |
 | `-PoyomiOpenFirstSeries` | With the above, open the first series in that listing |
+| `-PoyomiOpenSeeAll` | With `-PoyomiInstallSource`, open the first home section's "See all" page |
 | `-PoyomiOpenReader` | With the above, open the reader at the first chapter |
 | `-PoyomiCycleFilters` | Cycle library filters (to record the deal-in animation) |
 

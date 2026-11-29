@@ -23,6 +23,9 @@ final class SourceManager {
 
     /// Listings per installed source key, published so views never pair one source with another's listings.
     private(set) var listingsBySource: [String: [SourceListing]] = [:]
+    /// Optional features per installed source key (home page, listings, image processing…).
+    private(set) var capabilitiesBySource: [String: SourceCapabilities] = [:]
+    @ObservationIgnored private var homeCache: [String: HomeLayout] = [:]
     @ObservationIgnored private var metadataCache: [String: SourceMetadata] = [:]
     @ObservationIgnored private var detailsCache: [String: SourceManga] = [:]
     @ObservationIgnored private let stateURL: URL
@@ -159,6 +162,8 @@ final class SourceManager {
         ], as: AnyDecodable.self)
         metadataCache[record.key] = nil
         listingsBySource[record.key] = nil
+        capabilitiesBySource[record.key] = nil
+        homeCache[record.key] = nil
         detailsCache = detailsCache.filter { !$0.key.hasPrefix(record.key + "|") }
         installed.removeAll { $0.key == record.key }
         installed.append(record)
@@ -172,6 +177,8 @@ final class SourceManager {
         installed.removeAll { $0.key == source.key }
         metadataCache[source.key] = nil
         listingsBySource[source.key] = nil
+        capabilitiesBySource[source.key] = nil
+        homeCache[source.key] = nil
         if selectedSourceKey == source.key { selectedSourceKey = installed.first?.key }
         persist()
     }
@@ -210,6 +217,7 @@ final class SourceManager {
         let metadata = try await perform(source, "metadata", as: SourceMetadata.self).value
         metadataCache[source.key] = metadata
         listingsBySource[source.key] = metadata.listings ?? []
+        capabilitiesBySource[source.key] = metadata.capabilities ?? SourceCapabilities()
         return metadata
     }
 
@@ -222,6 +230,9 @@ final class SourceManager {
     func browse(_ source: InstalledSource, plan: BrowsePlan, page: Int) async throws -> MangaPageResult {
         let reply: EngineReply<MangaPageResult>
         switch plan {
+        case .home:
+            // Home pages are loaded with home(_:); paging falls back to the source's own default listing.
+            reply = try await perform(source, "list", ["page": page], as: MangaPageResult.self, detail: "default page=\(page)")
         case .listing(let listing):
             reply = try await perform(source, "list", ["listing": SourceEngine.jsonObject(listing), "page": page],
                                       as: MangaPageResult.self, detail: "listing=\(listing.id) page=\(page)")
@@ -231,6 +242,29 @@ final class SourceManager {
         }
         if reply.value.entries.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
         return reply.value
+    }
+
+    /// The source's home page, cached per source until refreshed. A page left empty by a bot check is a challenge.
+    func home(_ source: InstalledSource, refresh: Bool = false) async throws -> HomeLayout {
+        if !refresh, let cached = homeCache[source.key] { return cached }
+        let reply = try await perform(source, "home", as: HomeLayout.self)
+        if reply.value.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
+        homeCache[source.key] = reply.value
+        return reply.value
+    }
+
+    /// One page of a "See all" listing or a home filter shortcut.
+    func results(_ source: InstalledSource, for kind: SourceResultsRoute.Kind, page: Int) async throws -> MangaPageResult {
+        switch kind {
+        case .listing(let listing):
+            return try await browse(source, plan: .listing(listing), page: page)
+        case .filters(let values):
+            let filters = SourceEngine.jsonObject(values)
+            let reply = try await perform(source, "search", ["query": "", "page": page, "filters": filters],
+                                          as: MangaPageResult.self, detail: "filters page=\(page)")
+            if reply.value.entries.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
+            return reply.value
+        }
     }
 
     /// Lists a source. Passing no listing lets the engine choose the source's own default (first listing, else browse).

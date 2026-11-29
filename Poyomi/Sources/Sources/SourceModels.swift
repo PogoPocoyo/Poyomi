@@ -208,17 +208,24 @@ struct ImageRequestSpec: Decodable, Equatable {
     var body: String?
 }
 
-/// What Discover should load for a source. Aidoku's rule: a non-empty query searches; otherwise the selected listing
-/// (if it belongs to this source), else the source's first listing; a source without listings is browsed by an
-/// empty search. A listing id from another source can never be sent.
+/// What Discover should load for a source. Aidoku's rule: a non-empty query searches; otherwise the selected tab
+/// (home, or a listing that belongs to this source); with nothing selected, the home page when the source provides
+/// one, else its first listing; a source with neither is browsed by an empty search. A listing id from another
+/// source can never be sent.
 enum BrowsePlan: Equatable {
+    case home
     case listing(SourceListing)
     case search(String)
 
-    static func make(query: String, selectedListingID: String?, listings: [SourceListing]) -> BrowsePlan {
+    /// Tab id used for a source's home page in Discover.
+    static let homeID = "poyomi.home"
+
+    static func make(query: String, selectedListingID: String?, listings: [SourceListing], providesHome: Bool = false) -> BrowsePlan {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return .search(trimmed) }
+        if providesHome && selectedListingID == homeID { return .home }
         if let selectedListingID, let selected = listings.first(where: { $0.id == selectedListingID }) { return .listing(selected) }
+        if providesHome { return .home }
         if let first = listings.first { return .listing(first) }
         return .search("")
     }

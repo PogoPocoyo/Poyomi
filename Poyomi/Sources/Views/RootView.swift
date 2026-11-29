@@ -27,6 +27,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 enum Route: Hashable {
     case book(UUID)
     case series(SeriesRoute)
+    case sourceResults(SourceResultsRoute)
 }
 
 struct RootView: View {
@@ -82,6 +83,8 @@ struct RootView: View {
                     }
                 case .series(let route):
                     SeriesDetailView(sourceKey: route.sourceKey, manga: route.manga)
+                case .sourceResults(let route):
+                    SourceResultsView(route: route)
                 }
             }
         }
@@ -132,6 +135,11 @@ struct RootView: View {
         if let raw = LaunchOptions.value(after: "-PoyomiListingIndex"), let position = Int(raw),
            let listings = try? await sources.metadata(for: installed).listings, listings.indices.contains(position) {
             listing = listings[position]
+        }
+        if LaunchOptions.arguments.contains("-PoyomiOpenSeeAll"), let home = try? await sources.home(installed),
+           let section = home.components.first(where: { $0.value.listing != nil && !$0.value.isEmpty }), let listing = section.value.listing {
+            path = [.sourceResults(SourceResultsRoute(sourceKey: installed.key, title: section.title ?? listing.name, kind: .listing(listing)))]
+            return
         }
         if LaunchOptions.arguments.contains("-PoyomiOpenFirstSeries"),
            let first = try? await sources.list(installed, listing: listing, page: 1).entries.first {

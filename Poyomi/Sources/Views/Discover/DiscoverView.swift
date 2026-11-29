@@ -9,6 +9,8 @@ struct DiscoverView: View {
     /// The request the visible results belong to.
     @State private var loadedContext: BrowseContext?
     @State private var challengeSite: URL?
+    /// The source's home page, when the current context shows it instead of a grid.
+    @State private var home: HomeLayout?
     @State private var query = ""
     @State private var submittedQuery = ""
     @State private var results: [SourceManga] = []
@@ -30,10 +32,15 @@ struct DiscoverView: View {
     }
     /// Listings of the selected source only (static + dynamic, as reported by the engine).
     private var listings: [SourceListing] { source.flatMap { sources.listingsBySource[$0.key] } ?? [] }
+    private var providesHome: Bool { source.flatMap { sources.capabilitiesBySource[$0.key]?.providesHome } ?? false }
+    /// Tabs above the grid: the source's home page (when it has one) followed by its listings.
+    private var tabs: [SourceListing] {
+        (providesHome ? [SourceListing(id: BrowsePlan.homeID, name: "Home")] : []) + listings
+    }
     private var activeListingID: String? {
         guard let context else { return nil }
-        if let id = context.listingID, listings.contains(where: { $0.id == id }) { return id }
-        return listings.first?.id
+        if let id = context.listingID, tabs.contains(where: { $0.id == id }) { return id }
+        return tabs.first?.id
     }
 
     var body: some View {
@@ -48,7 +55,7 @@ struct DiscoverView: View {
                     sourcePicker
                     searchField
                         .padding(.horizontal, 20)
-                    if submittedQuery.isEmpty && listings.count > 1 {
+                    if submittedQuery.isEmpty && tabs.count > 1 {
                         listingPicker
                     }
                     content
@@ -60,7 +67,7 @@ struct DiscoverView: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
-        .refreshable { await reload() }
+        .refreshable { await reload(refresh: true) }
         .task(id: context) { await reload() }
         .sheet(isPresented: $showManager) { SourceManagerView() }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
@@ -204,7 +211,7 @@ struct DiscoverView: View {
     private var listingPicker: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 18) {
-                ForEach(listings) { item in
+                ForEach(tabs) { item in
                     let selected = item.id == activeListingID
                     Button {
                         Haptics.select()
@@ -237,7 +244,7 @@ struct DiscoverView: View {
 
     @ViewBuilder
     private var content: some View {
-        if loading && results.isEmpty {
+        if loading && results.isEmpty && home == nil {
             LazyVGrid(columns: columns, spacing: 22) {
                 ForEach(0..<9, id: \.self) { index in
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -247,7 +254,7 @@ struct DiscoverView: View {
                         .staggered(index, delayStep: 0.04)
                 }
             }
-        } else if let errorMessage, results.isEmpty {
+        } else if let errorMessage, results.isEmpty, home == nil {
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 32, weight: .light))
@@ -267,6 +274,9 @@ struct DiscoverView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 40)
+        } else if let home, let source {
+            SourceHomeView(source: source, layout: home) { websiteURL = $0 }
+                .padding(.top, 4)
         } else if results.isEmpty && !loading {
             Text(submittedQuery.isEmpty ? "This listing is empty." : "No results for “\(submittedQuery)”.")
                 .font(Theme.ui(15))
@@ -301,11 +311,12 @@ struct DiscoverView: View {
 
     /// Loads the first page for the current context. The source's own listings are loaded first, so the request
     /// always pairs this source with one of its listings (or an empty search when it has none).
-    private func reload() async {
+    private func reload(refresh: Bool = false) async {
         guard let source, let ctx = context else { return }
         if loadedContext?.sourceKey != ctx.sourceKey {
             // Never show one source's results under another source.
             results = []
+            home = nil
             errorMessage = nil
         }
         loading = true
@@ -313,11 +324,30 @@ struct DiscoverView: View {
         challengeSite = nil
         defer { if context == ctx { loading = false } }
         do {
-            let listings = try await sources.listings(for: source)
-            let plan = BrowsePlan.make(query: ctx.query, selectedListingID: ctx.listingID, listings: listings)
+            let metadata = try await sources.metadata(for: source)
+            let listings = metadata.listings ?? []
+            let homeAvailable = metadata.capabilities?.providesHome ?? false
+            var plan = BrowsePlan.make(query: ctx.query, selectedListingID: ctx.listingID, listings: listings, providesHome: homeAvailable)
+            if plan == .home {
+                let layout = try await sources.home(source, refresh: refresh)
+                guard !Task.isCancelled, context == ctx else { return }
+                if !layout.isEmpty {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        home = layout
+                        results = []
+                        hasNextPage = false
+                        loadedContext = ctx
+                        generation += 1
+                    }
+                    return
+                }
+                // An empty home page: show the source's default grid instead.
+                plan = BrowsePlan.make(query: ctx.query, selectedListingID: nil, listings: listings)
+            }
             let result = try await sources.browse(source, plan: plan, page: 1)
             guard !Task.isCancelled, context == ctx else { return }
             withAnimation(.easeOut(duration: 0.2)) {
+                home = nil
                 results = result.entries
                 page = 1
                 hasNextPage = result.hasNextPage
@@ -327,6 +357,7 @@ struct DiscoverView: View {
         } catch {
             guard !Task.isCancelled, context == ctx, !(error is CancellationError) else { return }
             results = []
+            home = nil
             loadedContext = ctx
             errorMessage = error.localizedDescription
             challengeSite = (error as? SourceError)?.challengeSite
@@ -334,7 +365,7 @@ struct DiscoverView: View {
     }
 
     private func loadMore() async {
-        guard let source, let ctx = loadedContext, ctx == context, hasNextPage, !loadingMore, !loading else { return }
+        guard let source, let ctx = loadedContext, ctx == context, home == nil, hasNextPage, !loadingMore, !loading else { return }
         loadingMore = true
         defer { loadingMore = false }
         let plan = BrowsePlan.make(query: ctx.query, selectedListingID: ctx.listingID, listings: sources.listingsBySource[source.key] ?? [])

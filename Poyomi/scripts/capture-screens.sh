@@ -32,13 +32,15 @@ shot 04-detail 5 -PoyomiDemo -PoyomiOpenBook 3
 shot 05-detail-reading 5 -PoyomiDemo -PoyomiOpenBook 0
 shot 06-add-search 9 -PoyomiDemo -PoyomiAdd -PoyomiSearch "earthsea"
 shot 07-discover-empty 4 -PoyomiDemo -PoyomiTab discover
-# Real Aidoku sources through the Rust engine (live sites). Installed in the order a user might add them, so later
+# Real Aidoku sources through the Rust engine (live sites). Discover opens on each source's home page. Installed in the order a user might add them, so later
 # launches run with several sources installed and exercise switching between them.
 shot 08-discover-comix 50 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix
 shot 09-discover-weebcentral 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.weebcentral
 shot 10-discover-mangadex 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex
 shot 11-series-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix -PoyomiOpenFirstSeries
 shot 12-reader-mangadex 45 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiListingIndex 1 -PoyomiOpenFirstSeries -PoyomiOpenReader
+shot 13-see-all-mangadex 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiOpenSeeAll
+shot 14-see-all-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix -PoyomiOpenSeeAll
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
 if [ -n "${RECORD_VIDEO:-}" ]; then
