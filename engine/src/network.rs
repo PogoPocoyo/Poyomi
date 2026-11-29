@@ -20,10 +20,12 @@ pub fn is_challenge(status:u16,headers:&HeaderMap,body:&[u8])->bool{
  let header=|name:&str|headers.get(name).and_then(|v|v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
  if header("cf-mitigated")=="challenge"{return true}
  if !matches!(status,403|429|503){return false}
+ let head=String::from_utf8_lossy(&body[..body.len().min(32*1024)]).to_ascii_lowercase();
+ // WAFs that answer API calls with JSON, e.g. {"error":"captcha_required","challenge":"/@waf/challenge"}.
+ if head.contains("captcha"){return true}
  if !header("content-type").contains("html"){return false}
  let server=header("server");
  if server.contains("cloudflare")||server.contains("ddos-guard"){return true}
- let head=String::from_utf8_lossy(&body[..body.len().min(32*1024)]).to_ascii_lowercase();
  ["just a moment","challenge-platform","cf-browser-verification","/cdn-cgi/challenge","attention required! | cloudflare","ddos-guard","security check"].iter().any(|m|head.contains(m))
 }
 
@@ -34,6 +36,7 @@ pub fn is_challenge(status:u16,headers:&HeaderMap,body:&[u8])->bool{
   assert!(is_challenge(403,&headers(&[("content-type","text/html; charset=UTF-8"),("server","cloudflare")]),b"<!DOCTYPE html>"));
   assert!(is_challenge(503,&headers(&[("content-type","text/html")]),b"<title>Just a moment...</title>"));
   assert!(is_challenge(200,&headers(&[("cf-mitigated","challenge")]),b""));
+  assert!(is_challenge(403,&headers(&[("content-type","application/json")]),br#"{"error":"captcha_required","challenge":"/@waf/challenge"}"#));
  }
  #[test]fn ignores_ordinary_errors_and_content(){
   assert!(!is_challenge(200,&headers(&[("content-type","text/html"),("server","cloudflare")]),b"<html>ok</html>"));
