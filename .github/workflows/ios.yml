@@ -9,6 +9,11 @@ on:
       - 'scripts/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
+    inputs:
+      record_video:
+        description: 'Also record a short screen video in the simulator (uses extra minutes)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -90,6 +95,8 @@ jobs:
       - name: Capture simulator screenshots
         continue-on-error: true
         timeout-minutes: 30
+        env:
+          RECORD_VIDEO: ${{ inputs.record_video && '1' || '' }}
         run: ./Poyomi/scripts/capture-screens.sh Poyomi/Release/Screenshots
 
       - uses: actions/upload-artifact@v4
@@ -101,7 +108,24 @@ jobs:
             Poyomi/build/device.log
             Poyomi/build/tests.log
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7
+
+      - name: Publish screenshots to the ci-screenshots branch
+        if: always() && hashFiles('Poyomi/Release/Screenshots/*.png') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A single orphan commit, force-pushed each run, so screenshots never enter main's history.
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          cp Poyomi/Release/Screenshots/*.png "$tmp/"
+          cp Poyomi/Release/sources.log "$tmp/" 2>/dev/null || true
+          cd "$tmp"
+          git init -q && git checkout -q -b ci-screenshots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "Screenshots for ${GITHUB_REF_NAME}@${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-screenshots
 
       - name: Publish IPA as a GitHub Release
         if: github.ref == 'refs/heads/main'

@@ -32,20 +32,26 @@ shot 04-detail 5 -PoyomiDemo -PoyomiOpenBook 3
 shot 05-detail-reading 5 -PoyomiDemo -PoyomiOpenBook 0
 shot 06-add-search 9 -PoyomiDemo -PoyomiAdd -PoyomiSearch "earthsea"
 shot 07-discover-empty 4 -PoyomiDemo -PoyomiTab discover
-# Real Aidoku source through the Rust engine (network): install MangaDex, browse, open a series, read.
-shot 08-discover 45 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex
-shot 09-series 25 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiOpenFirstSeries
-shot 10-reader 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiListingIndex 1 -PoyomiOpenFirstSeries -PoyomiOpenReader
+# Real Aidoku sources through the Rust engine (live sites). Installed in the order a user might add them, so later
+# launches run with several sources installed and exercise switching between them.
+shot 08-discover-comix 50 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix
+shot 09-discover-weebcentral 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.weebcentral
+shot 10-discover-mangadex 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex
+shot 11-series-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix -PoyomiOpenFirstSeries
+shot 12-reader-mangadex 45 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiListingIndex 1 -PoyomiOpenFirstSeries -PoyomiOpenReader
 
-# Screen recording of the library re-deal animation.
-xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
-xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/../poyomi-preview.mp4" >/dev/null 2>&1 &
-REC=$!
-sleep 1
-xcrun simctl launch "$UDID" "$BUNDLE" -PoyomiDemo -PoyomiCycleFilters >/dev/null
-sleep 12
-kill -INT "$REC" 2>/dev/null || true
-wait "$REC" 2>/dev/null || true
-xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "Poyomi"' > "$OUT/../simulator.log" 2>/dev/null || true
-echo "---- app log (filtered) ----"
-grep -iE "error|fault|source|engine" "$OUT/../simulator.log" 2>/dev/null | tail -60 || true
+# Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
+if [ -n "${RECORD_VIDEO:-}" ]; then
+  xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
+  xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/../poyomi-preview.mp4" >/dev/null 2>&1 &
+  REC=$!
+  sleep 1
+  xcrun simctl launch "$UDID" "$BUNDLE" -PoyomiDemo -PoyomiCycleFilters >/dev/null
+  sleep 12
+  kill -INT "$REC" 2>/dev/null || true
+  wait "$REC" 2>/dev/null || true
+fi
+xcrun simctl spawn "$UDID" log show --last 15m --info --debug --style compact \
+  --predicate 'subsystem == "com.pogopocoyo.poyomi"' > "$OUT/../sources.log" 2>/dev/null || true
+echo "---- source operations (os.Logger, com.pogopocoyo.poyomi) ----"
+tail -150 "$OUT/../sources.log" 2>/dev/null || true
