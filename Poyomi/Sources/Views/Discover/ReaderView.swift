@@ -142,6 +142,13 @@ struct ReaderView: View {
     @State private var websiteURL: URL?
     /// Downloaded chapters finished with "delete after reading" on; removed once the reader leaves them.
     @State private var finishedDownloads: Set<String> = []
+    /// Global defaults until `onAppear` applies the series' overrides.
+    @State private var settings = ReaderSettings.load()
+    @State private var showSettings = false
+    @State private var autoScrolling = false
+    /// Content offset the invisible webtoon scroll marker sits at.
+    @State private var scrollMarkerY: CGFloat = 0
+    @State private var scrollTracker = WebtoonScrollTracker()
 
     init(source: InstalledSource, manga: SourceManga, chapters: [SourceChapter], startIndex: Int, startPage: Int, bookID: UUID?, mode: ReaderMode) {
         self.source = source
@@ -203,21 +210,68 @@ struct ReaderView: View {
                 .transition(.opacity)
             }
 
+            // Below the chrome so the controls stay readable.
+            filterOverlay
+
             chrome
         }
         .statusBarHidden(!chromeVisible)
         .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
         .animation(.easeInOut(duration: 0.25), value: model.phase)
-        .onAppear { openChapter(index, startPage: page) }
+        .onAppear {
+            settings = ReaderSettings.load().applying(bookID.flatMap { library.book($0)?.series })
+            openChapter(index, startPage: page)
+        }
         .onDisappear {
             model.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
             purgeFinishedDownloads(keeping: nil)
         }
         .onChange(of: page) { _, newValue in pageChanged(newValue) }
+        .onChange(of: chromeVisible) { _, visible in
+            // Showing the controls (a tap, or the settings sheet) pauses auto-scroll.
+            if visible { autoScrolling = false }
+        }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
             SourceWebsiteView(url: item.url)
         }
+        .sheet(isPresented: $showSettings) {
+            settingsSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(36)
+                .presentationBackground(Theme.inkRaised)
+        }
+    }
+
+    // MARK: Overlays
+
+    @ViewBuilder
+    private var filterOverlay: some View {
+        if let tint = filterTint {
+            tint.blendMode(.multiply)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        if dimming > 0 {
+            Color.black.opacity(dimming)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var filterTint: Color? {
+        switch settings.filter {
+        case .none: return nil
+        case .sepia: return Color(red: 1, green: 0.9, blue: 0.75)
+        case .night: return Color(red: 1, green: 0.66, blue: 0.45)
+        }
+    }
+
+    /// Black overlay opacity; night mode dims a little more on top of the brightness setting.
+    private var dimming: Double {
+        let brightness = settings.filter == .night ? settings.brightness * 0.8 : settings.brightness
+        return min(max(1 - brightness, 0), 0.8)
     }
 
     // MARK: Modes
@@ -228,7 +282,8 @@ struct ReaderView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(0..<pageCount, id: \.self) { i in
-                            ReaderPage(model: model, index: i, width: geo.size.width, zoomable: false,
+                            ReaderPage(model: model, index: i, width: geo.size.width, height: geo.size.height, zoomable: false,
+                                       fit: settings.fit, cropBorders: settings.cropBorders,
                                        onRetry: { model.retry(i, source: source, sources: sources) })
                                 .id(i)
                         }
@@ -237,10 +292,35 @@ struct ReaderView: View {
                             .id(pageCount)
                     }
                     .scrollTargetLayout()
+                    .background {
+                        // Tracks the scroll offset for tap zones and auto-scroll without re-rendering on every frame.
+                        GeometryReader { content in
+                            Color.clear.onChange(of: content.frame(in: WebtoonScrollTracker.space).minY, initial: true) { _, minY in
+                                scrollTracker.offset = -minY
+                            }
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        // iOS 17's ScrollView can only scroll to a view, not to an offset: tap zones and auto-scroll
+                        // move this marker to the wanted offset, then scroll to it.
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .id(WebtoonScrollTracker.marker)
+                            .padding(.top, scrollMarkerY)
+                            .allowsHitTesting(false)
+                    }
                 }
+                .coordinateSpace(WebtoonScrollTracker.space)
                 .scrollPosition(id: $webtoonPosition, anchor: .top)
                 .scrollIndicators(.hidden)
-                .onTapGesture { toggleChrome() }
+                .onTapGesture(coordinateSpace: .global) { location in
+                    let frame = geo.frame(in: .global)
+                    webtoonTap((location.y - frame.minY) / max(frame.height, 1), viewport: frame.height, proxy: proxy)
+                }
+                .task(id: autoScrolling) {
+                    guard autoScrolling else { return }
+                    await runAutoScroll(proxy: proxy)
+                }
                 .onAppear {
                     if pendingStart > 0 {
                         let target = min(pendingStart, max(0, pageCount - 1))
@@ -260,9 +340,10 @@ struct ReaderView: View {
         GeometryReader { geo in
             TabView(selection: $pagedSelection) {
                 ForEach(0..<pageCount, id: \.self) { i in
-                    ReaderPage(model: model, index: i, width: geo.size.width, zoomable: true,
+                    ReaderPage(model: model, index: i, width: geo.size.width, height: geo.size.height, zoomable: true,
+                               fit: settings.fit, cropBorders: settings.cropBorders,
                                onRetry: { model.retry(i, source: source, sources: sources) },
-                               onTap: { toggleChrome() })
+                               onTap: { fraction in pagedTap(fraction) })
                         .frame(width: geo.size.width, height: geo.size.height)
                         .environment(\.layoutDirection, .leftToRight)
                         .tag(i)
@@ -330,22 +411,8 @@ struct ReaderView: View {
                             .contentTransition(.opacity)
                     }
                     Spacer()
-                    Menu {
-                        Picker("Reading mode", selection: Binding(get: { mode }, set: { newValue in
-                            withAnimation(.easeInOut) { mode = newValue }
-                            pagedSelection = min(page, pageCount)
-                            pendingStart = min(page, max(0, pageCount - 1))
-                            if let bookID { library.setReadingMode(newValue, for: bookID) }
-                        })) {
-                            ForEach(ReaderMode.allCases) { item in Label(item.title, systemImage: item.symbol).tag(item) }
-                        }
-                    } label: {
-                        Image(systemName: mode.symbol)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Theme.paper)
-                            .frame(width: 42, height: 42)
-                            .glassBackground(Circle())
-                    }
+                    CircleIconButton(symbol: "slider.horizontal.3") { showSettings = true }
+                        .accessibilityLabel("Reader settings")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -366,6 +433,22 @@ struct ReaderView: View {
                                 .font(Theme.ui(12, .medium))
                                 .foregroundStyle(Theme.secondaryText)
                         }
+                        if mode == .webtoon {
+                            // Pausing is a tap anywhere on the page, which also brings this bar back.
+                            Button {
+                                Haptics.tap()
+                                autoScrolling = true
+                                chromeVisible = false
+                            } label: {
+                                Label("Auto-scroll", systemImage: "play.fill")
+                                    .font(Theme.ui(12, .bold))
+                                    .foregroundStyle(Theme.ink)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(Theme.amber))
+                            }
+                            .buttonStyle(PressableStyle(scale: 0.9))
+                        }
                     }
                     HStack(spacing: 12) {
                         chapterButton("backward.end.fill", enabled: index > 0) { openChapter(index - 1, startPage: 0) }
@@ -383,16 +466,19 @@ struct ReaderView: View {
                 .padding(.bottom, 6)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if pageCount > 0 {
-                Text("\(min(page + 1, pageCount)) / \(pageCount)")
-                    .font(Theme.ui(11, .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.paper.opacity(0.8))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(.black.opacity(0.5)))
-                    .padding(.bottom, 4)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
+                HStack(spacing: 5) {
+                    if autoScrolling { Image(systemName: "play.fill").font(.system(size: 8, weight: .bold)) }
+                    Text("\(min(page + 1, pageCount)) / \(pageCount)")
+                }
+                .font(Theme.ui(11, .bold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.paper.opacity(0.8))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(.black.opacity(0.5)))
+                .padding(.bottom, 4)
+                .transition(.opacity)
+                .allowsHitTesting(false)
             }
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: chromeVisible)
@@ -431,6 +517,235 @@ struct ReaderView: View {
         page = target
     }
 
+    /// A tap on a paged image; `fraction` is measured from the left edge.
+    private func pagedTap(_ fraction: CGFloat) {
+        switch settings.tapAction(at: Double(fraction), rightToLeft: mode == .rightToLeft) {
+        case .previous: turnPage(by: -1)
+        case .next: turnPage(by: 1)
+        case .toggleControls: toggleChrome()
+        }
+    }
+
+    /// Moves within the chapter's pages plus the trailing chapter-end page.
+    private func turnPage(by delta: Int) {
+        let target = min(max(pagedSelection + delta, 0), pageCount)
+        guard target != pagedSelection else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { pagedSelection = target }
+    }
+
+    /// A tap on the vertical reader; `fraction` is measured from the top of the screen.
+    private func webtoonTap(_ fraction: CGFloat, viewport: CGFloat, proxy: ScrollViewProxy) {
+        if autoScrolling {
+            // Any tap pauses auto-scroll and brings the controls back.
+            autoScrolling = false
+            if !chromeVisible { toggleChrome() }
+            return
+        }
+        switch settings.tapAction(at: Double(fraction)) {
+        case .previous:
+            scrollWebtoon(to: scrollTracker.offset - viewport * 0.8, proxy: proxy, animation: .easeInOut(duration: 0.3))
+        case .next:
+            scrollWebtoon(to: scrollTracker.offset + viewport * 0.8, proxy: proxy, animation: .easeInOut(duration: 0.3))
+        case .toggleControls:
+            toggleChrome()
+        }
+    }
+
+    private func scrollWebtoon(to offset: CGFloat, proxy: ScrollViewProxy, animation: Animation) {
+        scrollMarkerY = max(0, offset)
+        Task { @MainActor in
+            // Let SwiftUI lay the marker out at its new offset before scrolling to it.
+            try? await Task.sleep(for: .milliseconds(20))
+            withAnimation(animation) { proxy.scrollTo(WebtoonScrollTracker.marker, anchor: .top) }
+        }
+    }
+
+    /// Scrolls at `autoScrollSpeed` in chained one-second linear legs. A finger on the screen interrupts a leg and the
+    /// end of the chapter cuts one short; either way the offset ends up off course, which stops auto-scroll.
+    private func runAutoScroll(proxy: ScrollViewProxy) async {
+        let leg = 1.0
+        var expected = scrollTracker.offset
+        while autoScrolling, !Task.isCancelled {
+            let distance = CGFloat(settings.autoScrollSpeed * leg)
+            let current = scrollTracker.offset
+            if abs(current - expected) > max(24, distance * 0.4) {
+                autoScrolling = false
+                return
+            }
+            expected = current + distance
+            scrollWebtoon(to: expected, proxy: proxy, animation: .linear(duration: leg))
+            try? await Task.sleep(for: .seconds(leg))
+        }
+    }
+
+    // MARK: Settings
+
+    private func setMode(_ newValue: ReaderMode) {
+        autoScrolling = false
+        withAnimation(.easeInOut) { mode = newValue }
+        pagedSelection = min(page, pageCount)
+        pendingStart = min(page, max(0, pageCount - 1))
+        if let bookID { library.setReadingMode(newValue, for: bookID) }
+    }
+
+    /// Changes a global default, leaving any series overrides alone.
+    private func setGlobal<Value>(_ keyPath: WritableKeyPath<ReaderSettings, Value>, _ value: Value) {
+        settings[keyPath: keyPath] = value
+        var global = ReaderSettings.load()
+        global[keyPath: keyPath] = value
+        global.save()
+    }
+
+    private func globalBinding<Value>(_ keyPath: WritableKeyPath<ReaderSettings, Value>) -> Binding<Value> {
+        Binding(get: { settings[keyPath: keyPath] }, set: { setGlobal(keyPath, $0) })
+    }
+
+    /// Fit and cropping depend on the scans, so in a library series they're remembered for that series only.
+    private func setFit(_ fit: ReaderFit) {
+        if let bookID {
+            settings.fit = fit
+            library.setFitMode(fit, for: bookID)
+        } else {
+            setGlobal(\.fit, fit)
+        }
+    }
+
+    private func setCropBorders(_ crop: Bool) {
+        if let bookID {
+            settings.cropBorders = crop
+            library.setCropBorders(crop, for: bookID)
+        } else {
+            setGlobal(\.cropBorders, crop)
+        }
+    }
+
+    private var settingsSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack {
+                    Text("Reader settings")
+                        .font(Theme.display(22, .bold))
+                        .foregroundStyle(Theme.paper)
+                    Spacer()
+                    Button("Done") { showSettings = false }
+                        .font(Theme.ui(15, .bold))
+                        .foregroundStyle(Theme.amber)
+                }
+
+                settingsSection("Reading mode") {
+                    ReaderOptionPicker(options: ReaderMode.allCases, selection: mode,
+                                       title: { $0.title }, symbol: { $0.symbol }, onSelect: { setMode($0) })
+                }
+
+                settingsSection("Page") {
+                    ReaderOptionPicker(options: ReaderFit.allCases, selection: settings.fit,
+                                       title: { $0.title }, symbol: { $0.symbol }, onSelect: { setFit($0) })
+                    VStack(spacing: 14) {
+                        settingToggle("Crop borders", subtitle: "Trim plain white or black margins", symbol: "crop",
+                                      isOn: Binding(get: { settings.cropBorders }, set: { setCropBorders($0) }))
+                    }
+                    .card(padding: 16, radius: 22)
+                    if bookID != nil {
+                        Text("Fit and cropping are saved for this series.")
+                            .font(Theme.ui(12))
+                            .foregroundStyle(Theme.tertiaryText)
+                    }
+                }
+
+                settingsSection("Taps") {
+                    VStack(spacing: 14) {
+                        settingToggle("Tap zones",
+                                      subtitle: mode == .webtoon ? "Tap the top or bottom third to scroll"
+                                                                 : "Tap the left or right third to turn the page",
+                                      symbol: "hand.tap", isOn: globalBinding(\.tapZones))
+                        Divider().overlay(Theme.hairline)
+                        settingToggle("Invert taps", subtitle: nil, symbol: "arrow.left.arrow.right",
+                                      isOn: globalBinding(\.invertTaps))
+                            .disabled(!settings.tapZones)
+                            .opacity(settings.tapZones ? 1 : 0.45)
+                    }
+                    .card(padding: 16, radius: 22)
+                }
+
+                settingsSection("Display") {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sun.min").foregroundStyle(Theme.secondaryText)
+                        Slider(value: globalBinding(\.brightness), in: ReaderSettings.brightnessRange)
+                            .tint(Theme.amber)
+                        Image(systemName: "sun.max.fill").foregroundStyle(Theme.amber)
+                    }
+                    .card(padding: 16, radius: 22)
+                    ReaderOptionPicker(options: ReaderFilter.allCases, selection: settings.filter,
+                                       title: { $0.title }, symbol: { filterSymbol($0) },
+                                       onSelect: { setGlobal(\.filter, $0) })
+                    VStack(spacing: 14) {
+                        settingToggle("Keep screen on", subtitle: nil, symbol: "lightbulb",
+                                      isOn: Binding(get: { settings.keepScreenOn }, set: { newValue in
+                                          setGlobal(\.keepScreenOn, newValue)
+                                          UIApplication.shared.isIdleTimerDisabled = newValue
+                                      }))
+                    }
+                    .card(padding: 16, radius: 22)
+                }
+
+                if mode == .webtoon {
+                    settingsSection("Auto-scroll") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Speed").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.paper)
+                                Spacer()
+                                Text("\(Int(settings.autoScrollSpeed)) pt/s")
+                                    .font(Theme.ui(13, .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.secondaryText)
+                            }
+                            Slider(value: globalBinding(\.autoScrollSpeed), in: ReaderSettings.autoScrollRange, step: 5)
+                                .tint(Theme.amber)
+                        }
+                        .card(padding: 16, radius: 22)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 32)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func settingsSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).sectionTitle()
+            content()
+        }
+    }
+
+    private func settingToggle(_ title: String, subtitle: String?, symbol: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.amber)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.paper)
+                    if let subtitle {
+                        Text(subtitle).font(Theme.ui(12)).foregroundStyle(Theme.tertiaryText)
+                    }
+                }
+            }
+        }
+        .tint(Theme.amber)
+    }
+
+    private func filterSymbol(_ filter: ReaderFilter) -> String {
+        switch filter {
+        case .none: return "circle.slash"
+        case .sepia: return "cup.and.saucer"
+        case .night: return "moon.fill"
+        }
+    }
+
     private func openChapter(_ newIndex: Int, startPage: Int) {
         guard chapters.indices.contains(newIndex) else { return }
         purgeFinishedDownloads(keeping: chapters[newIndex].key)
@@ -440,7 +755,9 @@ struct ReaderView: View {
         webtoonPosition = nil
         pendingStart = startPage
         chapterOpened = Date()
-        UIApplication.shared.isIdleTimerDisabled = true
+        autoScrolling = false
+        scrollMarkerY = 0
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
         let local = downloads.localChapter(sourceKey: source.key, mangaKey: manga.key, chapterKey: chapters[newIndex].key)
         model.load(source: source, manga: manga, chapter: chapters[newIndex], sources: sources, startPage: startPage, local: local)
         if let bookID { library.updatePosition(bookID, chapter: chapters[newIndex], page: startPage) }
@@ -469,17 +786,77 @@ struct ReaderView: View {
     }
 }
 
+/// The webtoon scroll offset, kept out of SwiftUI's observation so scrolling doesn't re-render the reader every frame.
+private final class WebtoonScrollTracker {
+    static let marker = "reader.scrollMarker"
+    static let space = NamedCoordinateSpace.named("reader.webtoon")
+    var offset: CGFloat = 0
+}
+
+/// A row of large option buttons for the reader settings sheet.
+private struct ReaderOptionPicker<Option: Hashable & Identifiable>: View {
+    let options: [Option]
+    let selection: Option
+    let title: (Option) -> String
+    let symbol: (Option) -> String
+    let onSelect: (Option) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(options) { option in
+                let selected = option == selection
+                Button {
+                    guard !selected else { return }
+                    Haptics.select()
+                    onSelect(option)
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: symbol(option)).font(.system(size: 17, weight: .semibold))
+                        Text(title(option))
+                            .font(Theme.ui(12, .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(selected ? Theme.ink : Theme.paper)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 6)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(selected ? AnyShapeStyle(Theme.amber) : AnyShapeStyle(Color.white.opacity(0.06))))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(selected ? Color.clear : Theme.hairline))
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .buttonStyle(PressableStyle(scale: 0.94))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
 /// One page of a chapter: decodes at display width, with retry on failure.
 private struct ReaderPage: View {
     let model: ReaderModel
     let index: Int
     let width: CGFloat
+    /// Viewport height, for fit-height in vertical mode.
+    let height: CGFloat
     let zoomable: Bool
+    let fit: ReaderFit
+    let cropBorders: Bool
     var onRetry: () -> Void
-    var onTap: () -> Void = {}
+    /// Paged taps, with the horizontal position as a fraction of the width from the left edge.
+    var onTap: (CGFloat) -> Void = { _ in }
 
     @State private var image: UIImage?
+    /// Whether `image` was decoded with borders cropped, so toggling the setting re-decodes.
+    @State private var decodedCropped = false
     @Environment(\.displayScale) private var displayScale
+
+    private struct DecodeRequest: Equatable {
+        var state: ReaderModel.PageState
+        var crop: Bool
+    }
 
     var body: some View {
         let state = model.states.indices.contains(index) ? model.states[index] : .waiting
@@ -493,11 +870,12 @@ private struct ReaderPage: View {
                 }
             } else if let image {
                 if zoomable {
-                    ZoomableImage(image: image, onTap: onTap)
+                    ZoomableImage(image: image, fit: fit, onTap: onTap)
                 } else {
+                    let size = verticalSize(for: image.size)
                     Image(uiImage: image)
                         .resizable()
-                        .aspectRatio(image.size, contentMode: .fit)
+                        .frame(width: size.width, height: size.height)
                         .frame(width: width)
                 }
             } else if case .failed(let message) = state {
@@ -519,13 +897,26 @@ private struct ReaderPage: View {
                 .frame(width: width, height: width * 1.4)
             }
         }
-        .task(id: state) { await decode(state) }
+        .task(id: DecodeRequest(state: state, crop: cropBorders)) { await decode(state) }
+    }
+
+    /// Vertical mode: pages fill the width; with fit-height, tall pages shrink until they fit on screen.
+    private func verticalSize(for size: CGSize) -> CGSize {
+        guard size.width > 0, size.height > 0 else { return CGSize(width: width, height: width) }
+        let filled = CGSize(width: width, height: width * size.height / size.width)
+        guard fit == .height, height > 0, filled.height > height else { return filled }
+        return CGSize(width: height * size.width / size.height, height: height)
     }
 
     private func decode(_ state: ReaderModel.PageState) async {
-        guard state == .loaded, image == nil, let data = model.data[index] else { return }
+        guard state == .loaded, image == nil || decodedCropped != cropBorders, let data = model.data[index] else { return }
         let maxWidth = width * displayScale * (zoomable ? 2 : 1)
-        let decoded = await Task.detached(priority: .userInitiated) { SourceImageCache.downsample(data, maxWidth: maxWidth) }.value
+        let crop = cropBorders
+        let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
+            return crop ? PageCrop.cropped(image) : image
+        }.value
+        decodedCropped = crop
         withAnimation(.easeOut(duration: 0.25)) { image = decoded }
     }
 }
@@ -533,23 +924,30 @@ private struct ReaderPage: View {
 /// Pinch- and double-tap-zoomable image for paged reading.
 struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
-    var onTap: () -> Void
+    var fit: ReaderFit = .height
+    /// Called with the tap's horizontal position as a fraction of the width from the left edge.
+    var onTap: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> ZoomScrollView {
         let view = ZoomScrollView()
         view.onTap = onTap
+        view.fit = fit
         return view
     }
 
     func updateUIView(_ view: ZoomScrollView, context: Context) {
         view.onTap = onTap
+        view.fit = fit
         view.display(image)
     }
 }
 
 final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     private let imageView = UIImageView()
-    var onTap: () -> Void = {}
+    var onTap: (CGFloat) -> Void = { _ in }
+    var fit: ReaderFit = .height {
+        didSet { if fit != oldValue { resetZoom() } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -566,7 +964,7 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         addGestureRecognizer(doubleTap)
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
         singleTap.require(toFail: doubleTap)
         addGestureRecognizer(singleTap)
     }
@@ -576,21 +974,45 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     func display(_ image: UIImage) {
         guard imageView.image !== image else { return }
         imageView.image = image
+        resetZoom()
+    }
+
+    private func resetZoom() {
         zoomScale = 1
+        contentOffset = .zero
         setNeedsLayout()
+    }
+
+    /// Fill the width (scrolling down a tall page) instead of fitting the whole page on screen.
+    private var fillsWidth: Bool {
+        guard let size = imageView.image?.size, size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return false }
+        switch fit {
+        case .width: return true
+        case .height: return false
+        case .smart:
+            // Fit the whole page unless that would shrink a tall page well below the screen width.
+            return min(bounds.width, bounds.height * size.width / size.height) < bounds.width * 0.85
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if zoomScale == 1 {
-            imageView.frame = bounds
-            contentSize = bounds.size
+        guard zoomScale == 1 else { return }
+        var size = bounds.size
+        if fillsWidth, let image = imageView.image {
+            // Pages shorter than the screen stay centred by the aspect-fit content mode.
+            size.height = max(bounds.height, (bounds.width * image.size.height / image.size.width).rounded(.up))
         }
+        imageView.frame = CGRect(origin: .zero, size: size)
+        contentSize = size
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
-    @objc private func handleSingleTap() { onTap() }
+    @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
+        guard bounds.width > 0 else { return }
+        onTap((gesture.location(in: self).x - bounds.minX) / bounds.width)
+    }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         if zoomScale > 1 {
