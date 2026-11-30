@@ -434,10 +434,11 @@ final class DownloadStore {
     }
 
     /// Stops a source's queued and in-flight chapters and forgets its failed ones, e.g. because the source is
-    /// being removed and couldn't fetch them anyway. Downloaded chapters are kept.
-    func cancelDownloads(sourceKey: String) {
-        let pending = pendingJobs.map(\.id).filter { $0.sourceKey == sourceKey }
-        let notDownloaded = states.keys.filter { $0.sourceKey == sourceKey && manifests[$0] == nil }
+    /// being removed and couldn't fetch them anyway. Downloaded chapters are kept. With `mangaKey`, only that series'.
+    func cancelDownloads(sourceKey: String, mangaKey: String? = nil) {
+        func matches(_ id: ChapterID) -> Bool { id.sourceKey == sourceKey && (mangaKey == nil || id.mangaKey == mangaKey) }
+        let pending = pendingJobs.map(\.id).filter(matches)
+        let notDownloaded = states.keys.filter { matches($0) && manifests[$0] == nil }
         for id in Set(pending).union(notDownloaded) { cancel(id) }
         persistQueue()
     }

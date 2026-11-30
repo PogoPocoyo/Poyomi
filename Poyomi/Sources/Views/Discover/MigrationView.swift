@@ -591,6 +591,8 @@ struct MigrationView: View {
         library.migrateSeries(request.bookID, to: plan.link, coverData: cover)
         Haptics.success()
         migratedRoute = SeriesRoute(sourceKey: source.key, manga: plan.link.manga)
+        // Queued chapters of the old series would finish as downloads nothing shows (and hold up the engine).
+        downloads.cancelDownloads(sourceKey: series.sourceKey, mangaKey: series.manga.key)
         let usage = downloads.usage(sourceKey: series.sourceKey, mangaKey: series.manga.key)
         if usage.chapters > 0 {
             oldDownloads = usage

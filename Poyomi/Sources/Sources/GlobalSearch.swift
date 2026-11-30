@@ -58,7 +58,12 @@ final class GlobalSearchModel {
             clear()
             return
         }
-        guard trimmed != query else { return }
+        // Back to the current query (e.g. a space typed and removed): resume any source paused meanwhile instead of
+        // leaving it on a placeholder with no search behind it.
+        guard trimmed != query else {
+            run(query: trimmed, sources: sources)
+            return
+        }
         debounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
