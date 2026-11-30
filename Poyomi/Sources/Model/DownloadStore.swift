@@ -601,6 +601,9 @@ final class DownloadStore {
         activeJob = nil
         endBackgroundTask()
 
+        // Cancelled and queued again while this run was winding down: the new queue entry owns the chapter's state,
+        // so this run must neither clear it nor queue a second copy.
+        let queuedAgain = queue.contains { $0.id == job.id }
         switch outcome {
         case .finished(let manifest):
             if states[job.id] == nil {
@@ -609,15 +612,21 @@ final class DownloadStore {
             } else {
                 manifests[job.id] = manifest
                 states[job.id] = .downloaded
+                // It's on disk, so a repeat entry would only fetch it again.
+                queue.removeAll { $0.id == job.id }
             }
         case .failed(let message):
-            if canRun && !requeueActive {
+            if queuedAgain {
+                // Left to the new entry.
+            } else if canRun && !requeueActive {
                 states[job.id] = .failed(message)
             } else {
                 requeue(job)
             }
         case .cancelled:
-            if requeueActive {
+            if queuedAgain {
+                // Left to the new entry.
+            } else if requeueActive {
                 requeue(job)
             } else if states[job.id]?.isActive == true {
                 states[job.id] = nil

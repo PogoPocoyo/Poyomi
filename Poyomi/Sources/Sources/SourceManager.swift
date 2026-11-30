@@ -207,13 +207,14 @@ final class SourceManager {
         let previousSelection = selectedSourceKey
         for (index, backup) in missing.enumerated() {
             progress(index, missing.count)
-            guard let available = available(for: backup) else {
+            guard let entry = available(for: backup) else {
                 result.failed.append(backup.name)
                 continue
             }
             do {
-                try await install(available)
-                if source(available.key) != nil { result.installed.append(backup.name) } else { result.failed.append(backup.name) }
+                try await install(entry)
+                // install() returns without installing when the same source is already being installed elsewhere.
+                if source(entry.key) != nil { result.installed.append(backup.name) } else { result.failed.append(backup.name) }
             } catch {
                 result.failed.append(backup.name)
             }

@@ -133,6 +133,21 @@ final class LibraryMergeTests: XCTestCase {
         XCTAssertEqual(again.updates.count, 1)
     }
 
+    func testImportDoesNotResurfaceSeenUpdates() {
+        let existing = seriesBook(read: ["1"], activity: t0)
+        var seenEntry = UpdateEntry(bookID: existing.id, chapterKey: "2", chapterTitle: "Ch. 2", found: t0)
+        seenEntry.seen = true
+        // An older backup of the same library: the same entry, still unseen, plus one this library never had.
+        let stale = UpdateEntry(bookID: existing.id, chapterKey: "2", chapterTitle: "Ch. 2", found: t0.addingTimeInterval(10))
+        let other = UpdateEntry(bookID: existing.id, chapterKey: "3", chapterTitle: "Ch. 3", found: t0)
+        let snapshot = LibrarySnapshot(books: [existing], shelves: [], yearlyGoal: 12, updates: [stale, other])
+
+        let outcome = LibraryMerge.merge(books: [existing], shelves: [], updates: [seenEntry], with: snapshot)
+        XCTAssertEqual(outcome.updates.count, 2)
+        XCTAssertTrue(outcome.updates.allSatisfy(\.seen))
+        XCTAssertEqual(outcome.updates.first { $0.chapterKey == "2" }?.id, seenEntry.id)
+    }
+
     func testImportSummary() {
         let result = BackupImportResult(added: 3, updated: 2, repositories: [], sources: [])
         XCTAssertEqual(result.summary(reinstalling: 4), "Added 3 books, updated 2, reinstalling 4 sources.")
@@ -256,5 +271,7 @@ final class LibraryImportTests: XCTestCase {
         XCTAssertEqual(store.books.count, 2)
         XCTAssertEqual(store.book(mine.id)?.series?.readChapters, ["c1"])
         XCTAssertEqual(store.book(mine.id)?.status, .reading)
+        // Writes now and cancels the delayed save, so tearDown's cleanup isn't undone by a late write.
+        store.saveNow()
     }
 }

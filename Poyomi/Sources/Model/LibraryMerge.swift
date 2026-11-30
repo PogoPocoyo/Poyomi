@@ -56,10 +56,16 @@ enum LibraryMerge {
         var shelfIDs = Set(shelves.map(\.id))
         for shelf in incoming.shelves where shelfIDs.insert(shelf.id).inserted { mergedShelves.append(shelf) }
 
+        // The library's own entry for a chapter wins (keeping whether it was seen). Entries for books that were
+        // already here arrive as seen: they're history from the other install, not news, so importing an older
+        // backup of this same library doesn't light up the updates badge again.
+        let existingKeys = Set(updates.map { "\($0.bookID.uuidString)|\($0.chapterKey)" })
         let remapped: [UpdateEntry] = (incoming.updates ?? []).compactMap { entry in
-            guard let target = idMap[entry.bookID] else { return nil }
+            guard let target = idMap[entry.bookID],
+                  !existingKeys.contains("\(target.uuidString)|\(entry.chapterKey)") else { return nil }
             var copy = entry
             copy.bookID = target
+            if !addedIDs.contains(target) { copy.seen = true }
             return copy
         }
         let mergedUpdates = remapped.isEmpty ? updates : UpdateDiff.merge(updates, adding: remapped)
