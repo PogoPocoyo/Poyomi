@@ -55,6 +55,10 @@ struct DiscoverView: View {
                     sourcePicker
                     searchField
                         .padding(.horizontal, 20)
+                    if !trimmedQuery.isEmpty && GlobalSearchModel.eligibleSources(sources).count > 1 {
+                        searchAllRow
+                            .padding(.horizontal, 20)
+                    }
                     if submittedQuery.isEmpty && tabs.count > 1 {
                         listingPicker
                     }
@@ -206,6 +210,37 @@ struct DiscoverView: View {
         .frame(height: 50)
         .glassBackground(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .animation(.snappy, value: query.isEmpty)
+    }
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Hands the typed text to global search, which queries every installed source at once.
+    private var searchAllRow: some View {
+        NavigationLink(value: Route.globalSearch(query: trimmedQuery)) {
+            HStack(spacing: 12) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.amber)
+                Text("Search “\(trimmedQuery)” in all sources")
+                    .font(Theme.ui(15, .semibold))
+                    .foregroundStyle(Theme.paper)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Theme.tertiaryText)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressableStyle(scale: 0.97))
+        .accessibilityLabel("Search all sources for \(trimmedQuery)")
     }
 
     private var listingPicker: some View {

@@ -1,0 +1,137 @@
+import Foundation
+import Observation
+
+/// Searches every eligible installed source for one query. The engine runs one job at a time, so each source gets its
+/// own task: results arrive source by source as each search finishes instead of all at once at the end.
+@MainActor
+@Observable
+final class GlobalSearchModel {
+    enum SourceState: Equatable {
+        case searching
+        case results([SourceManga])
+        case empty
+        case failed(String)
+        /// A bot check; the URL is the site to open so the user can pass it.
+        case challenge(URL)
+
+        var needsRetry: Bool {
+            switch self {
+            case .failed, .challenge: true
+            case .searching, .results, .empty: false
+            }
+        }
+    }
+
+    /// The trimmed query the current states belong to; empty when cleared.
+    private(set) var query = ""
+    /// Per source key. A missing key means not searched yet (or interrupted by leaving the screen).
+    private(set) var states: [String: SourceState] = [:]
+    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var debounce: Task<Void, Never>?
+
+    /// Sources global search covers: the selected source first, then install order. 18+ sources only when the user
+    /// enabled them, matching the source catalog's filter.
+    static func eligibleSources(_ sources: SourceManager) -> [InstalledSource] {
+        var visible = sources.installed.filter { sources.showAdultSources || $0.contentRating < 2 }
+        if let selected = sources.selectedSourceKey, let index = visible.firstIndex(where: { $0.key == selected }) {
+            visible.insert(visible.remove(at: index), at: 0)
+        }
+        return visible
+    }
+
+    /// Searches once typing pauses; clearing the text clears results at once.
+    func schedule(query text: String, sources: SourceManager) {
+        debounce?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clear()
+            return
+        }
+        guard trimmed != query else { return }
+        debounce = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.run(query: trimmed, sources: sources)
+        }
+    }
+
+    /// Searches every eligible source. A new query cancels everything in flight. The same query again only starts the
+    /// sources without an answer (and, with `retryFailures`, the ones that failed), so returning to the screen or
+    /// pressing Search twice doesn't queue the same work on the engine again.
+    func run(query text: String, sources: SourceManager, retryFailures: Bool = false) {
+        debounce?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clear()
+            return
+        }
+        if trimmed != query {
+            cancelTasks()
+            query = trimmed
+            states = [:]
+        }
+        let eligible = Self.eligibleSources(sources)
+        // Forget sources removed (or hidden as 18+) since the last run.
+        let keys = Set(eligible.map(\.key))
+        states = states.filter { keys.contains($0.key) }
+        for source in eligible {
+            if let state = states[source.key] {
+                if retryFailures && state.needsRetry { start(source, sources: sources) }
+            } else {
+                start(source, sources: sources)
+            }
+        }
+    }
+
+    func retry(_ source: InstalledSource, sources: SourceManager) {
+        guard !query.isEmpty else { return }
+        start(source, sources: sources)
+    }
+
+    /// Stops in-flight searches so the engine is free for the screen pushed on top; `run` with the same query resumes
+    /// the sources that hadn't answered. Swift tasks only: queued engine jobs are skipped, other screens' jobs untouched.
+    func suspend() {
+        debounce?.cancel()
+        cancelTasks()
+        states = states.filter { $0.value != .searching }
+    }
+
+    func clear() {
+        debounce?.cancel()
+        cancelTasks()
+        query = ""
+        states = [:]
+    }
+
+    private func cancelTasks() {
+        for task in tasks.values { task.cancel() }
+        tasks = [:]
+    }
+
+    private func start(_ source: InstalledSource, sources: SourceManager) {
+        let key = source.key
+        let query = self.query
+        tasks[key]?.cancel()
+        states[key] = .searching
+        tasks[key] = Task { [weak self] in
+            let state: SourceState
+            do {
+                let page = try await sources.search(source, query: query, page: 1)
+                let entries = TitleMatch.exactMatchesFirst(page.entries, query: query, title: { $0.title })
+                state = entries.isEmpty ? .empty : .results(entries)
+            } catch is CancellationError {
+                return
+            } catch {
+                if let site = (error as? SourceError)?.challengeSite {
+                    state = .challenge(site)
+                } else {
+                    state = .failed(error.localizedDescription)
+                }
+            }
+            // A cancelled task must not overwrite the state of the search that replaced it.
+            guard let self, !Task.isCancelled, self.query == query else { return }
+            self.states[key] = state
+            self.tasks[key] = nil
+        }
+    }
+}

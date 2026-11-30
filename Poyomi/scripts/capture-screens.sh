@@ -43,6 +43,8 @@ shot 13-see-all-mangadex 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource
 shot 14-see-all-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix -PoyomiOpenSeeAll
 # New-chapter updates feed (demo library has no series, so this shows the feed's header, notification toggle and empty state).
 shot 15-updates 5 -PoyomiDemo -PoyomiOpenUpdates
+# Global search across the sources installed above (MangaDex selected, so its row comes first); sources answer one by one.
+shot 16-global-search 60 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiGlobalSearch "one piece"
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
 if [ -n "${RECORD_VIDEO:-}" ]; then

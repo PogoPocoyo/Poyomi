@@ -28,6 +28,7 @@ enum Route: Hashable {
     case book(UUID)
     case series(SeriesRoute)
     case sourceResults(SourceResultsRoute)
+    case globalSearch(query: String)
     case updates
 }
 
@@ -87,6 +88,8 @@ struct RootView: View {
                     SeriesDetailView(sourceKey: route.sourceKey, manga: route.manga)
                 case .sourceResults(let route):
                     SourceResultsView(route: route)
+                case .globalSearch(let query):
+                    GlobalSearchView(query: query)
                 case .updates:
                     UpdatesView()
                 }
@@ -140,6 +143,8 @@ struct RootView: View {
         if LaunchOptions.arguments.contains("-PoyomiAdd") { showAdd = true }
         if let sourceID = LaunchOptions.value(after: "-PoyomiInstallSource") {
             Task { await installDemoSource(sourceID) }
+        } else if let query = LaunchOptions.value(after: "-PoyomiGlobalSearch") {
+            path = [.globalSearch(query: query)]
         }
     }
 
@@ -153,6 +158,11 @@ struct RootView: View {
         }
         guard let installed = sources.installed.first(where: { $0.sourceID == sourceID }) else { return }
         sources.select(installed)
+        // Opened once the source is installed, so the search covers it.
+        if let query = LaunchOptions.value(after: "-PoyomiGlobalSearch") {
+            path = [.globalSearch(query: query)]
+            return
+        }
         var listing: SourceListing?
         if let raw = LaunchOptions.value(after: "-PoyomiListingIndex"), let position = Int(raw),
            let listings = try? await sources.metadata(for: installed).listings, listings.indices.contains(position) {
