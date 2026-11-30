@@ -361,8 +361,90 @@ struct SeriesLink: Codable, Hashable {
     var lastChapterTitle: String?
     var lastPage: Int = 0
     var readingMode: ReaderMode?
+    // Everything below is optional so library files written by older builds still decode.
+    /// The last chapter list fetched for this series, so it can be browsed offline.
+    var chapters: [SourceChapter]?
+    /// Chapter keys already known when the series was last checked; chapters outside this set are "new".
+    /// `nil` means no baseline yet: the next check records one without reporting anything.
+    var knownChapterKeys: [String]?
+    var lastChecked: Date?
+    /// Download newly found chapters automatically.
+    var autoDownload: Bool?
+    var fitMode: ReaderFit?
+    var cropBorders: Bool?
 
     var mode: ReaderMode { readingMode ?? manga.suggestedMode }
+
+    /// Chapters (in reading order) the reader hasn't finished.
+    var unreadChapters: [SourceChapter] {
+        guard let chapters else { return [] }
+        let read = Set(readChapters)
+        return chapters.readingOrder.filter { !read.contains($0.key) }
+    }
+
+    /// Unread count: exact when the chapter list is stored, estimated from counts otherwise.
+    var unreadCount: Int {
+        if chapters != nil { return unreadChapters.count }
+        return max(0, chapterCount - readChapters.count)
+    }
+
+    /// Keys of chapters found by update checks that the reader hasn't opened yet.
+    func isNew(_ chapter: SourceChapter, in updates: [UpdateEntry], bookID: UUID) -> Bool {
+        !readChapters.contains(chapter.key)
+            && updates.contains { $0.bookID == bookID && $0.chapterKey == chapter.key }
+    }
+}
+
+/// How a page is sized in the reader.
+enum ReaderFit: String, Codable, CaseIterable, Identifiable {
+    case width, height, smart
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .width: "Fit width"
+        case .height: "Fit height"
+        case .smart: "Smart fit"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .width: "arrow.left.and.right"
+        case .height: "arrow.up.and.down"
+        case .smart: "sparkles"
+        }
+    }
+}
+
+/// A chapter found by an update check.
+struct UpdateEntry: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var bookID: UUID
+    var chapterKey: String
+    var chapterTitle: String
+    var found: Date
+    var seen = false
+
+    enum CodingKeys: String, CodingKey { case id, bookID, chapterKey, chapterTitle, found, seen }
+
+    init(bookID: UUID, chapterKey: String, chapterTitle: String, found: Date, seen: Bool = false) {
+        self.bookID = bookID
+        self.chapterKey = chapterKey
+        self.chapterTitle = chapterTitle
+        self.found = found
+        self.seen = seen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        bookID = try c.decode(UUID.self, forKey: .bookID)
+        chapterKey = try c.decode(String.self, forKey: .chapterKey)
+        chapterTitle = try c.decodeIfPresent(String.self, forKey: .chapterTitle) ?? "Chapter"
+        found = try c.decode(Date.self, forKey: .found)
+        seen = try c.decodeIfPresent(Bool.self, forKey: .seen) ?? false
+    }
 }
 
 enum ReaderMode: String, Codable, CaseIterable, Identifiable {

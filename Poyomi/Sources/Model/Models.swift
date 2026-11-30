@@ -180,10 +180,13 @@ struct LibrarySnapshot: Codable {
     var books: [Book]
     var shelves: [Shelf]
     var yearlyGoal: Int
+    /// New chapters found by update checks, newest first. Optional so older files decode.
+    var updates: [UpdateEntry]? = nil
 }
 
 struct LibraryBackup: Codable {
-    var version = 1
+    /// 2 adds series chapter lists, update baselines, the updates feed and reader preferences.
+    var version = 2
     var exported = Date()
     var library: LibrarySnapshot
     var covers: [String: Data]

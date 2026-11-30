@@ -1,0 +1,104 @@
+import Foundation
+
+/// A colour treatment drawn over the reader.
+enum ReaderFilter: String, Codable, CaseIterable, Identifiable {
+    case none, sepia, night
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: "None"
+        case .sepia: "Sepia"
+        case .night: "Night"
+        }
+    }
+}
+
+/// Reader preferences. Global defaults live in `UserDefaults`; a series can override reading mode, fit and border cropping.
+struct ReaderSettings: Equatable {
+    var fit: ReaderFit = .width
+    var cropBorders = false
+    /// Tap the left/right (paged) or top/bottom (vertical) thirds of the screen to move; the centre toggles controls.
+    var tapZones = true
+    var invertTaps = false
+    /// 0.3...1. Values below 1 dim the page with a black overlay.
+    var brightness: Double = 1
+    var filter: ReaderFilter = .none
+    var keepScreenOn = true
+    /// Points per second for vertical auto-scroll.
+    var autoScrollSpeed: Double = 60
+    /// Delete a downloaded chapter once it has been read to the end.
+    var deleteAfterReading = false
+
+    static let brightnessRange: ClosedRange<Double> = 0.3...1
+    static let autoScrollRange: ClosedRange<Double> = 15...300
+
+    private enum Key {
+        static let fit = "reader.fit"
+        static let crop = "reader.cropBorders"
+        static let tapZones = "reader.tapZones"
+        static let invert = "reader.invertTaps"
+        static let brightness = "reader.brightness"
+        static let filter = "reader.filter"
+        static let keepScreenOn = "reader.keepScreenOn"
+        static let autoScroll = "reader.autoScrollSpeed"
+        static let deleteAfterReading = "downloads.deleteAfterReading"
+    }
+
+    /// The global defaults stored in `defaults`; missing values fall back to the built-in ones.
+    static func load(from defaults: UserDefaults = .standard) -> ReaderSettings {
+        var settings = ReaderSettings()
+        if let raw = defaults.string(forKey: Key.fit), let fit = ReaderFit(rawValue: raw) { settings.fit = fit }
+        if defaults.object(forKey: Key.crop) != nil { settings.cropBorders = defaults.bool(forKey: Key.crop) }
+        if defaults.object(forKey: Key.tapZones) != nil { settings.tapZones = defaults.bool(forKey: Key.tapZones) }
+        if defaults.object(forKey: Key.invert) != nil { settings.invertTaps = defaults.bool(forKey: Key.invert) }
+        if defaults.object(forKey: Key.brightness) != nil {
+            settings.brightness = min(max(defaults.double(forKey: Key.brightness), brightnessRange.lowerBound), brightnessRange.upperBound)
+        }
+        if let raw = defaults.string(forKey: Key.filter), let filter = ReaderFilter(rawValue: raw) { settings.filter = filter }
+        if defaults.object(forKey: Key.keepScreenOn) != nil { settings.keepScreenOn = defaults.bool(forKey: Key.keepScreenOn) }
+        if defaults.object(forKey: Key.autoScroll) != nil {
+            settings.autoScrollSpeed = min(max(defaults.double(forKey: Key.autoScroll), autoScrollRange.lowerBound), autoScrollRange.upperBound)
+        }
+        if defaults.object(forKey: Key.deleteAfterReading) != nil { settings.deleteAfterReading = defaults.bool(forKey: Key.deleteAfterReading) }
+        return settings
+    }
+
+    /// Stores these values as the global defaults.
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(fit.rawValue, forKey: Key.fit)
+        defaults.set(cropBorders, forKey: Key.crop)
+        defaults.set(tapZones, forKey: Key.tapZones)
+        defaults.set(invertTaps, forKey: Key.invert)
+        defaults.set(brightness, forKey: Key.brightness)
+        defaults.set(filter.rawValue, forKey: Key.filter)
+        defaults.set(keepScreenOn, forKey: Key.keepScreenOn)
+        defaults.set(autoScrollSpeed, forKey: Key.autoScroll)
+        defaults.set(deleteAfterReading, forKey: Key.deleteAfterReading)
+    }
+
+    /// These settings with a series' overrides applied on top.
+    func applying(_ series: SeriesLink?) -> ReaderSettings {
+        var settings = self
+        if let fit = series?.fitMode { settings.fit = fit }
+        if let crop = series?.cropBorders { settings.cropBorders = crop }
+        return settings
+    }
+
+    /// What a tap at `fraction` (0 = leading edge, 1 = trailing edge, along the reading axis) should do.
+    enum TapAction: Equatable { case previous, next, toggleControls }
+
+    func tapAction(at fraction: Double, rightToLeft: Bool = false) -> TapAction {
+        guard tapZones else { return .toggleControls }
+        let zone: TapAction
+        switch fraction {
+        case ..<(1.0 / 3): zone = .previous
+        case (2.0 / 3)...: zone = .next
+        default: return .toggleControls
+        }
+        // In right-to-left reading the left side moves forward.
+        let flipped = rightToLeft != invertTaps
+        guard flipped else { return zone }
+        return zone == .previous ? .next : .previous
+    }
+}

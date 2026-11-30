@@ -23,6 +23,8 @@ final class LibraryStore {
     private(set) var books: [Book] = []
     private(set) var shelves: [Shelf] = []
     private(set) var yearlyGoal: Int = 24
+    /// New chapters found by update checks, newest first.
+    private(set) var updates: [UpdateEntry] = []
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let fileURL: URL
@@ -37,7 +39,7 @@ final class LibraryStore {
     // MARK: Persistence
 
     var snapshot: LibrarySnapshot {
-        LibrarySnapshot(books: books, shelves: shelves, yearlyGoal: yearlyGoal)
+        LibrarySnapshot(books: books, shelves: shelves, yearlyGoal: yearlyGoal, updates: updates)
     }
 
     private func load() {
@@ -47,6 +49,7 @@ final class LibraryStore {
             books = decoded.books
             shelves = decoded.shelves
             yearlyGoal = decoded.yearlyGoal
+            updates = decoded.updates ?? []
         } catch {
             // Keep the unreadable file aside instead of overwriting the user's data.
             let backup = fileURL.deletingPathExtension().appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970)).json")
@@ -112,6 +115,7 @@ final class LibraryStore {
         guard let index = books.firstIndex(where: { $0.id == id }) else { return }
         CoverStore.delete(named: books[index].coverFile)
         books.remove(at: index)
+        updates.removeAll { $0.bookID == id }
         scheduleSave()
     }
 
@@ -205,8 +209,14 @@ final class LibraryStore {
         book.summary = manga.description
         book.subjects = Array((manga.tags ?? []).prefix(10))
         book.publisher = source.name
-        book.series = SeriesLink(sourceKey: source.key, sourceName: source.name, manga: manga.withoutChapters,
-                                 chapterCount: manga.chapters?.count ?? 0)
+        var link = SeriesLink(sourceKey: source.key, sourceName: source.name, manga: manga.withoutChapters,
+                              chapterCount: manga.chapters?.count ?? 0)
+        if let chapters = manga.chapters {
+            link.chapters = chapters
+            link.knownChapterKeys = UpdateDiff.baseline(known: nil, fetched: chapters)
+            link.lastChecked = Date()
+        }
+        book.series = link
         if status == .reading { book.dateStarted = Date() }
         if let coverData, let saved = CoverStore.save(coverData) {
             book.coverFile = saved.file
@@ -216,15 +226,75 @@ final class LibraryStore {
         return book.id
     }
 
-    func refreshSeries(_ bookID: UUID, with manga: SourceManga) {
+    /// Stores freshly fetched details for a library series. When the details carry a chapter list, chapters
+    /// missing from the series' baseline are added to the updates feed and returned; the first fetch only records a baseline.
+    @discardableResult
+    func refreshSeries(_ bookID: UUID, with manga: SourceManga, at date: Date = Date()) -> [UpdateEntry] {
+        var found: [UpdateEntry] = []
         update(bookID) { book in
             guard var series = book.series else { return }
             series.manga = manga.withoutChapters
-            if let chapters = manga.chapters { series.chapterCount = chapters.count }
+            if let chapters = manga.chapters {
+                series.chapterCount = chapters.count
+                series.chapters = chapters
+                if let fresh = UpdateDiff.newChapters(known: series.knownChapterKeys, fetched: chapters) {
+                    let unread = fresh.filter { !series.readChapters.contains($0.key) }
+                    found = UpdateDiff.entries(for: unread, bookID: book.id, at: date)
+                }
+                series.knownChapterKeys = UpdateDiff.baseline(known: series.knownChapterKeys, fetched: chapters)
+                series.lastChecked = date
+            }
             book.series = series
             if let description = manga.description, !description.isEmpty { book.summary = description }
             if book.subjects.isEmpty, let tags = manga.tags { book.subjects = Array(tags.prefix(10)) }
         }
+        if !found.isEmpty {
+            updates = UpdateDiff.merge(updates, adding: found)
+            scheduleSave()
+        }
+        return found
+    }
+
+    /// Records that a series was checked without a usable chapter list (e.g. the source failed), so checks rotate fairly.
+    func markChecked(_ bookID: UUID, at date: Date = Date()) {
+        update(bookID) { $0.series?.lastChecked = date }
+    }
+
+    // MARK: Updates feed
+
+    var unseenUpdateCount: Int { updates.filter { !$0.seen }.count }
+
+    func markUpdatesSeen(_ ids: Set<UUID>? = nil) {
+        var changed = false
+        for index in updates.indices where !updates[index].seen && (ids?.contains(updates[index].id) ?? true) {
+            updates[index].seen = true
+            changed = true
+        }
+        if changed { scheduleSave() }
+    }
+
+    func markUpdatesSeen(for bookID: UUID) {
+        markUpdatesSeen(Set(updates.filter { $0.bookID == bookID }.map(\.id)))
+    }
+
+    func clearUpdates() {
+        guard !updates.isEmpty else { return }
+        updates = []
+        scheduleSave()
+    }
+
+    // MARK: Per-series reader preferences
+
+    func setFitMode(_ fit: ReaderFit?, for bookID: UUID) {
+        update(bookID) { $0.series?.fitMode = fit }
+    }
+
+    func setCropBorders(_ crop: Bool?, for bookID: UUID) {
+        update(bookID) { $0.series?.cropBorders = crop }
+    }
+
+    func setAutoDownload(_ enabled: Bool, for bookID: UUID) {
+        update(bookID) { $0.series?.autoDownload = enabled }
     }
 
     func setReadingMode(_ mode: ReaderMode, for bookID: UUID) {
@@ -245,6 +315,7 @@ final class LibraryStore {
 
     /// Marks a chapter finished and logs it as a reading session so stats and streaks include comics.
     func recordChapter(_ bookID: UUID, chapter: SourceChapter, pages: Int, duration: TimeInterval) {
+        markUpdatesSeen(Set(updates.filter { $0.bookID == bookID && $0.chapterKey == chapter.key }.map(\.id)))
         update(bookID) { book in
             guard var series = book.series, !series.readChapters.contains(chapter.key) else { return }
             series.readChapters.append(chapter.key)
@@ -376,6 +447,9 @@ final class LibraryStore {
         let existingBooks = Set(books.map(\.id))
         let incoming = backup.library.books.filter { !existingBooks.contains($0.id) }
         books.append(contentsOf: incoming)
+        let incomingIDs = Set(incoming.map(\.id))
+        let incomingUpdates = (backup.library.updates ?? []).filter { incomingIDs.contains($0.bookID) }
+        if !incomingUpdates.isEmpty { updates = UpdateDiff.merge(updates, adding: incomingUpdates) }
         books.sort { $0.dateAdded > $1.dateAdded }
         scheduleSave()
         return incoming.count
@@ -385,6 +459,7 @@ final class LibraryStore {
         for book in books { CoverStore.delete(named: book.coverFile) }
         books = []
         shelves = []
+        updates = []
         yearlyGoal = 24
         saveNow()
     }
