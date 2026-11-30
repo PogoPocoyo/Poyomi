@@ -311,3 +311,13 @@ final class SourceRestorePlanTests: XCTestCase {
         XCTAssertEqual(plan.newRepositories, ["https://new.example.net/i.json"])
     }
 }
+
+final class RepositoryURLTests: XCTestCase {
+    func testOnlyWebURLsWithHostsCount() {
+        XCTAssertTrue(SourceRestorePlan.isRepositoryURL("https://repo.example.com/index.min.json"))
+        XCTAssertTrue(SourceRestorePlan.isRepositoryURL("http://192.168.1.2:8000/index.json"))
+        XCTAssertFalse(SourceRestorePlan.isRepositoryURL("not a url"))
+        XCTAssertFalse(SourceRestorePlan.isRepositoryURL("file:///etc/hosts"))
+        XCTAssertFalse(SourceRestorePlan.isRepositoryURL(""))
+    }
+}

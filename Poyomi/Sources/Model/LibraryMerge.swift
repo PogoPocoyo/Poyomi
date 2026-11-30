@@ -32,8 +32,15 @@ struct SourceRestorePlan: Equatable {
         sources = result.sources.filter { !installedKeys.contains($0.key) && seenKeys.insert($0.key).inserted }
         var seenRepos = Set(knownRepositories)
         newRepositories = (result.repositories + sources.map(\.repository)).filter {
-            URL(string: $0) != nil && seenRepos.insert($0).inserted
+            Self.isRepositoryURL($0) && seenRepos.insert($0).inserted
         }
+    }
+
+    /// An http(s) URL with a host. `URL(string:)` alone isn't enough: since iOS 17 it percent-encodes
+    /// spaces and accepts almost any text.
+    static func isRepositoryURL(_ text: String) -> Bool {
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host else { return false }
+        return (scheme == "https" || scheme == "http") && !host.isEmpty
     }
 
     var isEmpty: Bool { sources.isEmpty && newRepositories.isEmpty }

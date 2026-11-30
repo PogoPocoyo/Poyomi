@@ -192,7 +192,7 @@ final class SourceManager {
                  progress: (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> RestoreResult {
         var addedRepository = false
         // A source's own repository is needed to find its package even if the backup's list lacks it.
-        for url in newRepositories + sources.map(\.repository) where !repositories.contains(url) && URL(string: url) != nil {
+        for url in newRepositories + sources.map(\.repository) where !repositories.contains(url) && SourceRestorePlan.isRepositoryURL(url) {
             repositories.append(url)
             addedRepository = true
         }
