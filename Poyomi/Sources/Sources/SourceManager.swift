@@ -172,6 +172,63 @@ final class SourceManager {
         persist()
     }
 
+    // MARK: Restore from backup
+
+    struct RestoreResult: Equatable {
+        var installed: [String] = []
+        /// Names of sources that couldn't be found in their repository's index or failed to install.
+        var failed: [String] = []
+    }
+
+    /// Backed-up sources that aren't installed, once each.
+    func missingSources(_ sources: [BackupSource]) -> [BackupSource] {
+        var seen = Set<String>()
+        return sources.filter { source($0.key) == nil && seen.insert($0.key).inserted }
+    }
+
+    /// Adds a backup's repositories, then reinstalls its missing sources from each repository's current index
+    /// (packages aren't in backups). Failures are collected per source; nothing here throws.
+    func restore(repositories newRepositories: [String], sources: [BackupSource],
+                 progress: (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> RestoreResult {
+        var addedRepository = false
+        // A source's own repository is needed to find its package even if the backup's list lacks it.
+        for url in newRepositories + sources.map(\.repository) where !repositories.contains(url) && URL(string: url) != nil {
+            repositories.append(url)
+            addedRepository = true
+        }
+        if addedRepository { persist() }
+
+        let missing = missingSources(sources)
+        var result = RestoreResult()
+        guard !missing.isEmpty else { return result }
+        // Installs need the catalog entry (package URL); on a fresh install the catalog hasn't been loaded yet.
+        if addedRepository || missing.contains(where: { available(for: $0) == nil }) { await refreshCatalog() }
+
+        let previousSelection = selectedSourceKey
+        for (index, backup) in missing.enumerated() {
+            progress(index, missing.count)
+            guard let available = available(for: backup) else {
+                result.failed.append(backup.name)
+                continue
+            }
+            do {
+                try await install(available)
+                if source(available.key) != nil { result.installed.append(backup.name) } else { result.failed.append(backup.name) }
+            } catch {
+                result.failed.append(backup.name)
+            }
+        }
+        progress(missing.count, missing.count)
+        // install() selects each source it installs; keep the user's choice when there was one.
+        if let previousSelection, let previous = source(previousSelection) { select(previous) }
+        return result
+    }
+
+    private func available(for backup: BackupSource) -> AvailableSource? {
+        catalog.first(where: { $0.key == backup.key })
+            ?? catalog.first(where: { $0.repository == backup.repository && $0.sourceID == backup.sourceID })
+    }
+
     func remove(_ source: InstalledSource) {
         try? FileManager.default.removeItem(at: directory(for: source))
         installed.removeAll { $0.key == source.key }

@@ -186,10 +186,38 @@ struct LibrarySnapshot: Codable {
 
 struct LibraryBackup: Codable {
     /// 2 adds series chapter lists, update baselines, the updates feed and reader preferences.
-    var version = 2
+    /// 3 adds source repositories and installed sources, so a fresh install can reinstall them.
+    var version = 3
     var exported = Date()
     var library: LibrarySnapshot
     var covers: [String: Data]
+    // Optional so v1/v2 backups still decode.
+    var repositories: [String]? = nil
+    var sources: [BackupSource]? = nil
+}
+
+extension LibraryBackup {
+    /// Reads a backup of any version, or a bare library file (which carries no covers or sources).
+    static func decode(_ data: Data) throws -> LibraryBackup {
+        if let full = try? JSONDecoder.poyomi.decode(LibraryBackup.self, from: data) { return full }
+        return LibraryBackup(library: try JSONDecoder.poyomi.decode(LibrarySnapshot.self, from: data), covers: [:])
+    }
+}
+
+/// What a backup needs to reinstall a source: the package itself is fetched again from its repository's index.
+struct BackupSource: Codable, Hashable {
+    var repository: String
+    var sourceID: String
+    /// The installed source's key (`repository#sourceID`); series and downloads refer to sources by it.
+    var key: String
+    var name: String
+    var version: Int
+}
+
+extension BackupSource {
+    init(_ source: InstalledSource) {
+        self.init(repository: source.repository, sourceID: source.sourceID, key: source.key, name: source.name, version: source.version)
+    }
 }
 
 // MARK: - Formatting helpers

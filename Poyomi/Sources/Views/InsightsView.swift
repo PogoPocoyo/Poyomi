@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct InsightsView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
+    @Environment(SourceManager.self) private var sources
     @Environment(\.zoomNamespace) private var zoom
     @State private var year = Calendar.current.component(.year, from: Date())
     @State private var chartRevealed = false
@@ -12,6 +13,8 @@ struct InsightsView: View {
     @State private var confirmErase = false
     @State private var showStorage = false
     @State private var importMessage: String?
+    /// Progress of reinstalling a backup's sources, shown under "Import backup" while it runs.
+    @State private var restoreStatus: String?
 
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
 
@@ -327,14 +330,18 @@ struct InsightsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Your data").sectionTitle()
                 .padding(.bottom, 8)
-            ShareLink(item: LibraryExport(snapshot: library.snapshot),
+            // Captured here on the main actor; the export itself is written off it.
+            ShareLink(item: LibraryExport(snapshot: library.snapshot, repositories: sources.repositories,
+                                          sources: sources.installed.map { BackupSource($0) }),
                       preview: SharePreview("Poyomi Library Backup", image: Image(systemName: "books.vertical"))) {
-                dataRow(symbol: "square.and.arrow.up", title: "Export backup", subtitle: "Books, notes, sessions and covers as JSON")
+                dataRow(symbol: "square.and.arrow.up", title: "Export backup", subtitle: "Books, progress, covers and sources as JSON")
             }
             Divider().overlay(Theme.hairline)
             Button { showImporter = true } label: {
-                dataRow(symbol: "square.and.arrow.down", title: "Import backup", subtitle: "Merge a Poyomi backup into this library")
+                dataRow(symbol: "square.and.arrow.down", title: "Import backup",
+                        subtitle: restoreStatus ?? "Merge a Poyomi backup into this library")
             }
+            .disabled(restoreStatus != nil)
             Divider().overlay(Theme.hairline)
             Button { showStorage = true } label: {
                 dataRow(symbol: "internaldrive", title: "Storage",
@@ -383,12 +390,31 @@ struct InsightsView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try Data(contentsOf: url)
-                let added = try library.importBackup(data)
+                let result = try library.importBackup(data)
+                let reinstalling = sources.missingSources(result.sources).count
                 Haptics.success()
-                importMessage = added == 0 ? "Everything in that backup is already in your library." : "Added \(added) \(added == 1 ? "book" : "books") to your library."
+                importMessage = result.summary(reinstalling: reinstalling)
+                if !result.repositories.isEmpty || reinstalling > 0 { restoreSources(result) }
             } catch {
                 Haptics.warning()
                 importMessage = "That file isn't a Poyomi backup."
+            }
+        }
+    }
+
+    /// Adds the backup's repositories and reinstalls its sources after the library import, which is already applied,
+    /// so a failure here only affects sources.
+    private func restoreSources(_ result: BackupImportResult) {
+        Task { @MainActor in
+            let restored = await sources.restore(repositories: result.repositories, sources: result.sources) { done, total in
+                restoreStatus = done < total ? "Reinstalling sources… \(done + 1) of \(total)" : "Finishing up…"
+            }
+            restoreStatus = nil
+            if !restored.failed.isEmpty {
+                Haptics.warning()
+                importMessage = "Couldn't reinstall \(restored.failed.joined(separator: ", ")). You can add them again from the source list."
+            } else if !restored.installed.isEmpty {
+                importMessage = "Reinstalled \(restored.installed.count) \(restored.installed.count == 1 ? "source" : "sources")."
             }
         }
     }
@@ -424,6 +450,8 @@ struct StatTile: View {
 /// Transferable wrapper so ShareLink can export a backup file.
 struct LibraryExport: Transferable {
     let snapshot: LibrarySnapshot
+    let repositories: [String]
+    let sources: [BackupSource]
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .json) { export in
@@ -431,7 +459,8 @@ struct LibraryExport: Transferable {
             for book in export.snapshot.books {
                 if let file = book.coverFile, let data = CoverStore.data(named: file) { covers[file] = data }
             }
-            let backup = LibraryBackup(library: export.snapshot, covers: covers)
+            let backup = LibraryBackup(library: export.snapshot, covers: covers,
+                                       repositories: export.repositories, sources: export.sources)
             let stamp = Date().formatted(.iso8601.year().month().day())
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("Poyomi Backup \(stamp).json")
             let data = try JSONEncoder.poyomi.encode(backup)

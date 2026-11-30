@@ -432,27 +432,22 @@ final class LibraryStore {
 
     // MARK: Backup
 
-    /// Merges a backup into the library. Returns the number of books added.
+    /// Merges a backup (any version, or a bare library file) into the library. Books already here, by id or as the
+    /// same series on the same source, are merged so progress from both sides is kept (see `LibraryMerge`).
+    /// The result carries the backup's repositories and sources; reinstalling them is up to `SourceManager`.
     @discardableResult
-    func importBackup(_ data: Data) throws -> Int {
-        let backup: LibraryBackup
-        if let full = try? JSONDecoder.poyomi.decode(LibraryBackup.self, from: data) {
-            backup = full
-        } else {
-            backup = LibraryBackup(library: try JSONDecoder.poyomi.decode(LibrarySnapshot.self, from: data), covers: [:])
-        }
-        for (name, cover) in backup.covers { CoverStore.write(cover, named: name) }
-        let existingShelves = Set(shelves.map(\.id))
-        shelves.append(contentsOf: backup.library.shelves.filter { !existingShelves.contains($0.id) })
-        let existingBooks = Set(books.map(\.id))
-        let incoming = backup.library.books.filter { !existingBooks.contains($0.id) }
-        books.append(contentsOf: incoming)
-        let incomingIDs = Set(incoming.map(\.id))
-        let incomingUpdates = (backup.library.updates ?? []).filter { incomingIDs.contains($0.bookID) }
-        if !incomingUpdates.isEmpty { updates = UpdateDiff.merge(updates, adding: incomingUpdates) }
-        books.sort { $0.dateAdded > $1.dateAdded }
+    func importBackup(_ data: Data) throws -> BackupImportResult {
+        let backup = try LibraryBackup.decode(data)
+        let outcome = LibraryMerge.merge(books: books, shelves: shelves, updates: updates, with: backup.library)
+        // Only write covers a book still uses: a merged book keeps its own cover, so the backup's copy would be an orphan.
+        let used = Set(outcome.books.compactMap(\.coverFile))
+        for (name, cover) in backup.covers where used.contains(name) { CoverStore.write(cover, named: name) }
+        books = outcome.books
+        shelves = outcome.shelves
+        updates = outcome.updates
         scheduleSave()
-        return incoming.count
+        return BackupImportResult(added: outcome.added, updated: outcome.updated,
+                                  repositories: backup.repositories ?? [], sources: backup.sources ?? [])
     }
 
     func eraseEverything() {
