@@ -143,7 +143,15 @@ struct SeriesDetailView: View {
                 manga = detailed
                 loading = false
             }
-            if let book { library.refreshSeries(book.id, with: detailed) }
+            if let book {
+                let found = library.refreshSeries(book.id, with: detailed)
+                // Chapters first seen here won't be reported again by the update checker, so auto-download them now.
+                if !found.isEmpty, book.series?.autoDownload == true {
+                    let keys = Set(found.map(\.chapterKey))
+                    downloads.enqueue((detailed.chapters ?? []).readingOrder.filter { keys.contains($0.key) },
+                                      source: source, manga: detailed)
+                }
+            }
             if LaunchOptions.arguments.contains("-PoyomiOpenReader"), launch == nil, !chapters.isEmpty {
                 launch = ReaderLaunch(chapters: chapters, index: 0, startPage: 0)
             }

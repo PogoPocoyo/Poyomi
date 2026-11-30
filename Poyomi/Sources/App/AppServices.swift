@@ -88,11 +88,24 @@ enum BackgroundRefresh {
     private static func handle(_ task: BGAppRefreshTask, checker: UpdateChecker) {
         // Queue the next one first so a run that gets cut short still leaves one scheduled.
         schedule()
+        // A source request in flight can outlast the expiration, so expiry completes the task itself;
+        // the lock makes sure it is completed exactly once.
+        let completed = OSAllocatedUnfairLock(initialState: false)
+        let complete: @Sendable (Bool) -> Void = { success in
+            let first = completed.withLock { done -> Bool in
+                defer { done = true }
+                return !done
+            }
+            if first { task.setTaskCompleted(success: success) }
+        }
         let work = Task { @MainActor in
             let found = await checker.checkAll(budget: 20)
             await UpdateNotifications.post(found, library: checker.library)
-            task.setTaskCompleted(success: !Task.isCancelled)
+            complete(!Task.isCancelled)
         }
-        task.expirationHandler = { work.cancel() }
+        task.expirationHandler = {
+            work.cancel()
+            complete(false)
+        }
     }
 }

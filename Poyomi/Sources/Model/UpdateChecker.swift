@@ -90,7 +90,12 @@ final class UpdateChecker {
     @discardableResult
     func checkAll(budget: TimeInterval? = nil) async -> [UpdateEntry] {
         if let running {
-            _ = await running.value
+            // A cancelled waiter (e.g. background time ran out) stops the shared run instead of waiting it out.
+            _ = await withTaskCancellationHandler {
+                await running.value
+            } onCancel: {
+                running.cancel()
+            }
             return []
         }
         let task = Task { await self.run(budget: budget) }
