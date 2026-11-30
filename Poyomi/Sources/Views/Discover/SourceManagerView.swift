@@ -7,12 +7,15 @@ struct SourceManagerView: View {
     }
 
     @Environment(SourceManager.self) private var sources
+    @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @State private var section: Pane = .browse
     @State private var query = ""
     @State private var language = Locale.current.language.languageCode?.identifier ?? "en"
     @State private var newRepository = ""
     @State private var errorMessage: String?
+    /// A source being removed that has downloaded chapters, waiting for the user to choose what happens to them.
+    @State private var sourceToRemove: InstalledSource?
     @Namespace private var tabs
 
     var body: some View {
@@ -43,6 +46,14 @@ struct SourceManagerView: View {
             .alert("Source", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(errorMessage ?? "") }
+            .confirmationDialog(removeTitle, isPresented: Binding(get: { sourceToRemove != nil }, set: { if !$0 { sourceToRemove = nil } }),
+                                titleVisibility: .visible, presenting: sourceToRemove) { source in
+                Button("Delete Downloads", role: .destructive) { remove(source, deletingDownloads: true) }
+                Button("Keep Downloads") { remove(source, deletingDownloads: false) }
+                Button("Cancel", role: .cancel) {}
+            } message: { source in
+                Text("Deleting frees \(Format.bytes(downloads.usage(sourceKey: source.key).bytes)). Kept chapters can be read again after reinstalling \(source.name).")
+            }
         }
         .presentationCornerRadius(36)
     }
@@ -104,11 +115,36 @@ struct SourceManagerView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.04))
                 .swipeActions {
-                    Button(role: .destructive) { withAnimation { sources.remove(source) } } label: { Label("Remove", systemImage: "trash") }
+                    Button(role: .destructive) { requestRemove(source) } label: { Label("Remove", systemImage: "trash") }
                 }
             }
         }
         .scrollContentBackground(.hidden)
+    }
+
+    private var removeTitle: String {
+        let count = sourceToRemove.map { downloads.usage(sourceKey: $0.key).chapters } ?? 0
+        return "Delete \(count) downloaded \(count == 1 ? "chapter" : "chapters") too?"
+    }
+
+    /// Asks about downloaded chapters first, if the source has any.
+    private func requestRemove(_ source: InstalledSource) {
+        if downloads.usage(sourceKey: source.key).chapters > 0 {
+            sourceToRemove = source
+        } else {
+            remove(source, deletingDownloads: false)
+        }
+    }
+
+    private func remove(_ source: InstalledSource, deletingDownloads: Bool) {
+        Haptics.soft()
+        // Queued chapters can't download without the source, so they're cancelled either way.
+        if deletingDownloads {
+            downloads.deleteSource(sourceKey: source.key)
+        } else {
+            downloads.cancelDownloads(sourceKey: source.key)
+        }
+        withAnimation { sources.remove(source) }
     }
 
     // MARK: Browse

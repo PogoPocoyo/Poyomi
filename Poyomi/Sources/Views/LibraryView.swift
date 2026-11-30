@@ -40,6 +40,7 @@ struct LibraryView: View {
     var onAdd: () -> Void
 
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadStore.self) private var downloads
     @Environment(\.zoomNamespace) private var zoom
     @State private var filter: LibraryFilter = .all
     @AppStorage("librarySort") private var sort: LibrarySort = .recent
@@ -137,12 +138,20 @@ struct LibraryView: View {
         }
         .confirmationDialog("Remove book?", isPresented: Binding(get: { bookToDelete != nil }, set: { if !$0 { bookToDelete = nil } }),
                             titleVisibility: .visible, presenting: bookToDelete) { book in
-            Button("Remove “\(book.title)”", role: .destructive) {
-                withAnimation(Theme.spring) { library.delete(book.id) }
+            if downloads.usage(for: book).chapters > 0 {
+                Button("Remove and Delete Downloads", role: .destructive) { removeBook(book, deletingDownloads: true) }
+                Button("Remove, Keep Downloads", role: .destructive) { removeBook(book, deletingDownloads: false) }
+            } else {
+                Button("Remove “\(book.title)”", role: .destructive) { removeBook(book, deletingDownloads: false) }
             }
-        } message: { _ in
-            Text("Its notes and reading history will be deleted too.")
+        } message: { book in
+            Text(downloads.removalMessage(for: book, base: "Its notes and reading history will be deleted too."))
         }
+    }
+
+    private func removeBook(_ book: Book, deletingDownloads: Bool) {
+        if deletingDownloads { downloads.deleteDownloads(for: book) }
+        withAnimation(Theme.spring) { library.delete(book.id) }
     }
 
     // MARK: Data

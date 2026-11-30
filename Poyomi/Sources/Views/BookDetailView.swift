@@ -5,6 +5,7 @@ struct BookDetailView: View {
     let bookID: UUID
 
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @State private var tilt: CGSize = .zero
     @State private var summaryExpanded = false
@@ -121,12 +122,22 @@ struct BookDetailView: View {
             }
         }
         .confirmationDialog("Remove “\(book.title)”?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Remove from Library", role: .destructive) {
-                dismiss()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { library.delete(book.id) }
+            if downloads.usage(for: book).chapters > 0 {
+                Button("Remove and Delete Downloads", role: .destructive) { remove(book, deletingDownloads: true) }
+                Button("Remove, Keep Downloads", role: .destructive) { remove(book, deletingDownloads: false) }
+            } else {
+                Button("Remove from Library", role: .destructive) { remove(book, deletingDownloads: false) }
             }
         } message: {
-            Text("Its notes and reading history will be deleted too.")
+            Text(downloads.removalMessage(for: book, base: "Its notes and reading history will be deleted too."))
+        }
+    }
+
+    private func remove(_ book: Book, deletingDownloads: Bool) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if deletingDownloads { downloads.deleteDownloads(for: book) }
+            library.delete(book.id)
         }
     }
 

@@ -93,3 +93,75 @@ final class DownloadPlanTests: XCTestCase {
         XCTAssertTrue(DownloadPlan.chapters(toDownload: [], read: [], skipping: [], from: nil, limit: 5).isEmpty)
     }
 }
+
+final class DownloadQueueFileTests: XCTestCase {
+    private func item(_ source: String, _ manga: String, _ chapter: String, locked: Bool? = nil) -> QueuedDownload {
+        QueuedDownload(sourceKey: source,
+                       manga: SourceManga(key: manga, title: "Series \(manga)", cover: "https://example.com/\(manga).jpg"),
+                       chapter: SourceChapter(key: chapter, title: "Chapter \(chapter)", chapterNumber: Double(chapter.count),
+                                              locked: locked))
+    }
+
+    func testQueueRoundTripKeepsOrderAndStoresEachSeriesOnce() throws {
+        let queue = [item("a", "m1", "c1"), item("b", "m2", "c1"), item("a", "m1", "c2")]
+        let data = try DownloadQueueFile.encode(queue)
+        XCTAssertEqual(try DownloadQueueFile.decode(data), queue)
+        let file = try JSONDecoder.poyomi.decode(DownloadQueueFile.self, from: data)
+        XCTAssertEqual(file.series.count, 2)
+        XCTAssertEqual(file.entries.count, 3)
+    }
+
+    func testQueueFileDropsChapterLists() throws {
+        var entry = item("a", "m1", "c1")
+        entry.manga.chapters = [SourceChapter(key: "c1"), SourceChapter(key: "c2")]
+        let decoded = try DownloadQueueFile.decode(DownloadQueueFile.encode([entry]))
+        XCTAssertNil(decoded.first?.manga.chapters)
+        XCTAssertEqual(decoded.first?.chapter, entry.chapter)
+    }
+
+    func testEmptyQueueRoundTrip() throws {
+        XCTAssertEqual(try DownloadQueueFile.decode(DownloadQueueFile.encode([])), [])
+    }
+
+    func testReadingMissingOrCorruptFileGivesEmptyQueue() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent(DownloadPaths.queueName)
+        XCTAssertTrue(DownloadQueueFile.read(url).isEmpty)
+        try Data("not json".utf8).write(to: url)
+        XCTAssertTrue(DownloadQueueFile.read(url).isEmpty)
+    }
+
+    func testWriteAndReadBackThenEmptyRemovesFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent(DownloadPaths.queueName)
+        let queue = [item("a", "m1", "c1"), item("a", "m1", "c2")]
+        DownloadQueueFile.write(queue, to: url)
+        XCTAssertEqual(DownloadQueueFile.read(url), queue)
+        DownloadQueueFile.write([], to: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testRestoreDropsMissingSourcesDownloadedLockedAndRepeats() {
+        let saved = [item("gone", "m1", "c1"), item("a", "m1", "c1"), item("a", "m1", "done"),
+                     item("a", "m1", "locked", locked: true), item("b", "m2", "c1"), item("a", "m1", "c1")]
+        let downloaded: Set<ChapterID> = [ChapterID(sourceKey: "a", mangaKey: "m1", chapterKey: "done")]
+        let restored = DownloadQueueFile.restorable(saved, installed: ["a", "b"], downloaded: downloaded)
+        XCTAssertEqual(restored.map(\.id), [ChapterID(sourceKey: "a", mangaKey: "m1", chapterKey: "c1"),
+                                            ChapterID(sourceKey: "b", mangaKey: "m2", chapterKey: "c1")])
+    }
+
+    func testRestoreWithNoSourcesInstalledDropsEverything() {
+        let saved = [item("a", "m1", "c1"), item("b", "m2", "c1")]
+        XCTAssertTrue(DownloadQueueFile.restorable(saved, installed: [], downloaded: []).isEmpty)
+    }
+
+    func testUsageLabel() {
+        XCTAssertTrue(DownloadUsage(chapters: 1, bytes: 1024).label.hasPrefix("1 downloaded chapter ("))
+        XCTAssertTrue(DownloadUsage(chapters: 3, bytes: 0).label.hasPrefix("3 downloaded chapters ("))
+        XCTAssertEqual(DownloadUsage.none, DownloadUsage(chapters: 0, bytes: 0))
+    }
+}

@@ -29,6 +29,16 @@ struct StorageView: View {
                                  : "Downloading \(downloads.pendingCount) \(downloads.pendingCount == 1 ? "chapter" : "chapters")")
                                 .font(Theme.ui(14, .medium))
                                 .foregroundStyle(Theme.secondaryText)
+                                .contentTransition(.numericText())
+                        }
+                        .listRowBackground(Color.white.opacity(0.04))
+                        Button(role: .destructive) {
+                            Haptics.soft()
+                            withAnimation(Theme.spring) { downloads.cancelAll() }
+                        } label: {
+                            Label("Cancel All Downloads", systemImage: "xmark.circle")
+                                .font(Theme.ui(15, .semibold))
+                                .foregroundStyle(Theme.ember)
                         }
                         .listRowBackground(Color.white.opacity(0.04))
                     }

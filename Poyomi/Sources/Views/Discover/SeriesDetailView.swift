@@ -118,8 +118,24 @@ struct SeriesDetailView: View {
             SourceWebsiteView(url: item.url)
         }
         .confirmationDialog("Remove from your library?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { if let book { withAnimation { library.delete(book.id) } } }
-        } message: { Text("Reading progress for this series will be lost.") }
+            if let book, downloads.usage(for: book).chapters > 0 {
+                Button("Remove and Delete Downloads", role: .destructive) { removeFromLibrary(book, deletingDownloads: true) }
+                Button("Remove, Keep Downloads", role: .destructive) { removeFromLibrary(book, deletingDownloads: false) }
+            } else {
+                Button("Remove", role: .destructive) { if let book { removeFromLibrary(book, deletingDownloads: false) } }
+            }
+        } message: {
+            if let book {
+                Text(downloads.removalMessage(for: book, base: "Reading progress for this series will be lost."))
+            } else {
+                Text("Reading progress for this series will be lost.")
+            }
+        }
+    }
+
+    private func removeFromLibrary(_ book: Book, deletingDownloads: Bool) {
+        if deletingDownloads { downloads.deleteDownloads(for: book) }
+        withAnimation { library.delete(book.id) }
     }
 
     // MARK: Loading

@@ -306,7 +306,8 @@ final class SourceManager {
     /// Image bytes for a page or cover, loaded the way the Aidoku app does: the source builds the request
     /// (`get_image_request`, or a plain GET), Poyomi adds a user agent and stored cookies and fetches it concurrently.
     /// Images the source must process (or that only exist inside the engine) go through the engine pipeline instead.
-    func imageData(_ source: InstalledSource, page: SourcePage, kind: String = "page") async throws -> Data {
+    /// `cache: false` still reuses a cached copy but doesn't write one: downloads keep their own copy of each page.
+    func imageData(_ source: InstalledSource, page: SourcePage, kind: String = "page", cache: Bool = true) async throws -> Data {
         let cacheKey = [source.key, page.url ?? "", page.zip ?? "", page.path ?? "", page.imageId.map { String($0) } ?? "",
                         (page.context ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&"), kind]
             .joined(separator: "|")
@@ -334,7 +335,7 @@ final class SourceManager {
             }
             data = decoded
         }
-        SourceImageCache.store(data, for: cacheKey)
+        if cache { SourceImageCache.store(data, for: cacheKey) }
         return data
     }
 
