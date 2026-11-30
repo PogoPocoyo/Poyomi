@@ -15,6 +15,7 @@ struct SeriesDetailView: View {
 
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadStore.self) private var downloads
     @State private var manga: SourceManga?
     @State private var loading = true
     @State private var errorMessage: String?
@@ -38,6 +39,23 @@ struct SeriesDetailView: View {
     private var chapters: [SourceChapter] { (current.chapters ?? []).readingOrder }
     private var readKeys: Set<String> { Set(book?.series?.readChapters ?? []) }
     private var tint: Color { book?.tint ?? Theme.ember }
+
+    /// The chapter list saved with the library entry, else the downloaded chapters, for browsing without the source.
+    private var offlineManga: SourceManga? {
+        var copy = book?.series?.manga ?? initialManga
+        if let stored = book?.series?.chapters, !stored.isEmpty {
+            copy.chapters = stored
+        } else {
+            let local = downloads.downloadedChapters(sourceKey: sourceKey, mangaKey: initialManga.key)
+            guard !local.isEmpty else { return nil }
+            copy.chapters = local
+        }
+        return copy
+    }
+
+    private func downloadState(_ chapter: SourceChapter) -> DownloadState? {
+        downloads.state(sourceKey: sourceKey, mangaKey: current.key, chapterKey: chapter.key)
+    }
 
     var body: some View {
         ScrollView {
@@ -97,6 +115,7 @@ struct SeriesDetailView: View {
     private func load(refresh: Bool) async {
         guard let source else {
             loading = false
+            if manga == nil { manga = offlineManga }
             errorMessage = "The source for this series isn't installed. Reinstall it from Discover → Sources."
             return
         }
@@ -119,6 +138,7 @@ struct SeriesDetailView: View {
         } catch {
             guard !Task.isCancelled else { return }
             loading = false
+            if (current.chapters ?? []).isEmpty, let offline = offlineManga { manga = offline }
             errorMessage = error.localizedDescription
         }
         if backdrop == nil, let url = current.cover, let data = await sources.coverData(sourceKey, url: url) {
@@ -214,6 +234,7 @@ struct SeriesDetailView: View {
                     Label(target.label, systemImage: "book.pages.fill")
                 }
                 .buttonStyle(PrimaryButtonStyle(tint: tint))
+                .disabled(source == nil)
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
             if let book {
@@ -308,6 +329,7 @@ struct SeriesDetailView: View {
                 Text("Chapters").sectionTitle()
                 Spacer()
                 if !chapters.isEmpty {
+                    downloadsMenu
                     Button {
                         Haptics.select()
                         withAnimation(Theme.spring) { newestFirst.toggle() }
@@ -344,13 +366,17 @@ struct SeriesDetailView: View {
             } else if chapters.isEmpty {
                 Text("No chapters available.").font(Theme.ui(14)).foregroundStyle(Theme.secondaryText)
             } else {
+                if let errorMessage { savedChaptersNotice(errorMessage) }
                 let ordered = Array(chapters.enumerated())
                 let display = newestFirst ? Array(ordered.reversed()) : ordered
                 LazyVStack(spacing: 8) {
                     ForEach(display, id: \.element.id) { index, chapter in
                         ChapterRow(chapter: chapter, read: readKeys.contains(chapter.key),
-                                   current: book?.series?.lastChapterKey == chapter.key, tint: tint)
+                                   current: book?.series?.lastChapterKey == chapter.key, tint: tint,
+                                   download: downloadState(chapter))
                             .onTapGesture {
+                                // The reader needs the installed source, even for downloaded chapters.
+                                guard source != nil else { Haptics.warning(); return }
                                 Haptics.tap()
                                 let page = book?.series?.lastChapterKey == chapter.key && !readKeys.contains(chapter.key) ? (book?.series?.lastPage ?? 0) : 0
                                 launch = ReaderLaunch(chapters: chapters, index: index, startPage: page)
@@ -365,11 +391,98 @@ struct SeriesDetailView: View {
                                         library.setChapters(chapters.prefix(index + 1).map(\.key), read: true, for: book.id)
                                     } label: { Label("Mark This and Earlier as Read", systemImage: "checkmark.circle.badge.questionmark") }
                                 }
+                                downloadActions(for: chapter)
                             }
                     }
                 }
             }
         }
+    }
+
+    private func savedChaptersNotice(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+            Text("Showing saved chapters. \(message)")
+                .font(Theme.ui(12))
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.amber.opacity(0.08)))
+    }
+
+    // MARK: Downloads
+
+    @ViewBuilder
+    private func downloadActions(for chapter: SourceChapter) -> some View {
+        let state = downloadState(chapter)
+        if let state, state.isActive {
+            Button(role: .destructive) {
+                downloads.cancel(sourceKey: sourceKey, mangaKey: current.key, chapterKey: chapter.key)
+            } label: { Label("Cancel Download", systemImage: "xmark.circle") }
+        } else if state == .downloaded {
+            Button(role: .destructive) {
+                downloads.delete(sourceKey: sourceKey, mangaKey: current.key, chapterKey: chapter.key)
+            } label: { Label("Delete Download", systemImage: "trash") }
+        } else if chapter.locked != true, let source {
+            Button {
+                Haptics.soft()
+                downloads.enqueue([chapter], source: source, manga: current)
+            } label: { Label(state == nil ? "Download" : "Retry Download", systemImage: "arrow.down.circle") }
+        }
+    }
+
+    @ViewBuilder
+    private var downloadsMenu: some View {
+        let downloaded = downloads.downloadedKeys(sourceKey: sourceKey, mangaKey: current.key)
+        if source != nil || !downloaded.isEmpty {
+            Menu {
+                if let source {
+                    Section {
+                        Button { queueDownloads(limit: 5, source: source) } label: { Label("Download Next 5", systemImage: "5.circle") }
+                        Button { queueDownloads(limit: 10, source: source) } label: { Label("Download Next 10", systemImage: "10.circle") }
+                        Button { queueDownloads(limit: nil, source: source) } label: { Label("Download All Unread", systemImage: "arrow.down.circle") }
+                    }
+                }
+                if !downloaded.isEmpty {
+                    Section("\(downloaded.count) downloaded") {
+                        Button(role: .destructive) {
+                            downloads.deleteChapters(Array(downloaded.intersection(readKeys)), sourceKey: sourceKey, mangaKey: current.key)
+                        } label: { Label("Delete Read Downloads", systemImage: "checkmark.circle") }
+                        .disabled(downloaded.isDisjoint(with: readKeys))
+                        Button(role: .destructive) {
+                            downloads.deleteSeries(sourceKey: sourceKey, mangaKey: current.key)
+                        } label: { Label("Delete All Downloads", systemImage: "trash") }
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(width: 32, height: 28)
+                    .contentShape(Rectangle())
+            }
+        }
+    }
+
+    /// Queues unread chapters in reading order: the next few from the current chapter, or every unread one.
+    private func queueDownloads(limit: Int?, source: InstalledSource) {
+        let busy = Set(chapters.filter { chapter in
+            guard let state = downloadState(chapter) else { return false }
+            if case .failed = state { return false }
+            return true
+        }.map(\.key))
+        let picked = DownloadPlan.chapters(toDownload: chapters, read: readKeys, skipping: busy,
+                                           from: limit == nil ? nil : book?.series?.lastChapterKey, limit: limit)
+        guard !picked.isEmpty else {
+            Haptics.warning()
+            return
+        }
+        Haptics.success()
+        downloads.enqueue(picked, source: source, manga: current)
     }
 }
 
@@ -378,6 +491,7 @@ struct ChapterRow: View {
     let read: Bool
     let current: Bool
     let tint: Color
+    var download: DownloadState?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -399,6 +513,7 @@ struct ChapterRow: View {
                 }
             }
             Spacer()
+            if let download { downloadBadge(download) }
             if chapter.locked == true {
                 Image(systemName: "lock.fill").foregroundStyle(Theme.tertiaryText)
             } else if current {
@@ -411,5 +526,29 @@ struct ChapterRow: View {
         .frame(minHeight: 58)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(current ? 0.09 : 0.045)))
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func downloadBadge(_ state: DownloadState) -> some View {
+        switch state {
+        case .queued:
+            ProgressRing(progress: 0, lineWidth: 2.5, tint: Theme.tertiaryText)
+                .frame(width: 16, height: 16)
+                .accessibilityLabel("Queued for download")
+        case .downloading(let progress):
+            ProgressRing(progress: progress, lineWidth: 2.5, tint: tint)
+                .frame(width: 16, height: 16)
+                .accessibilityLabel("Downloading")
+        case .downloaded:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(tint.opacity(0.85))
+                .accessibilityLabel("Downloaded")
+        case .failed:
+            Image(systemName: "exclamationmark.circle")
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.ember)
+                .accessibilityLabel("Download failed")
+        }
     }
 }

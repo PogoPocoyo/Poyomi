@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 
 struct InsightsView: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadStore.self) private var downloads
     @Environment(\.zoomNamespace) private var zoom
     @State private var year = Calendar.current.component(.year, from: Date())
     @State private var chartRevealed = false
     @State private var showImporter = false
     @State private var confirmErase = false
+    @State private var showStorage = false
     @State private var importMessage: String?
 
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
@@ -70,10 +72,12 @@ struct InsightsView: View {
         .confirmationDialog("Erase your entire library?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase Everything", role: .destructive) {
                 withAnimation(Theme.spring) { library.eraseEverything() }
+                downloads.deleteAll()
             }
         } message: {
-            Text("All books, notes, sessions and shelves will be permanently deleted. Export a backup first if you might want them back.")
+            Text("All books, notes, sessions, shelves and downloaded chapters will be permanently deleted. Export a backup first if you might want them back.")
         }
+        .sheet(isPresented: $showStorage) { StorageView() }
     }
 
     // MARK: Header
@@ -330,6 +334,11 @@ struct InsightsView: View {
             Divider().overlay(Theme.hairline)
             Button { showImporter = true } label: {
                 dataRow(symbol: "square.and.arrow.down", title: "Import backup", subtitle: "Merge a Poyomi backup into this library")
+            }
+            Divider().overlay(Theme.hairline)
+            Button { showStorage = true } label: {
+                dataRow(symbol: "internaldrive", title: "Storage",
+                        subtitle: downloads.totalBytes > 0 ? "\(Format.bytes(downloads.totalBytes)) of downloaded chapters" : "Downloaded chapters and image cache")
             }
             Divider().overlay(Theme.hairline)
             Button {

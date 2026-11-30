@@ -13,14 +13,33 @@ final class ReaderModel {
     @ObservationIgnored private(set) var data: [Int: Data] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var priority = 0
+    /// Page files of a downloaded chapter by page index; empty when reading online.
+    @ObservationIgnored private var localFiles: [Int: URL] = [:]
+    /// The open chapter is read from a download.
+    @ObservationIgnored private(set) var isLocal = false
 
-    func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int) {
+    func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int,
+              local: LocalChapter? = nil) {
         task?.cancel()
         phase = .loading
         pages = []
         states = []
         data = [:]
+        localFiles = [:]
+        isLocal = local != nil
         priority = startPage
+        if let local {
+            // Downloaded: pages come from the manifest, so nothing touches the network.
+            let entries = local.manifest.pages.sorted { $0.index < $1.index }
+            pages = entries.map { SourcePage(text: $0.text) }
+            for (position, entry) in entries.enumerated() {
+                if let url = local.fileURL(forPage: entry.index) { localFiles[position] = url }
+            }
+            states = Array(repeating: .waiting, count: pages.count)
+            phase = pages.isEmpty ? .failed("This chapter has no pages.") : .ready
+            task = Task { [weak self] in await self?.fetchAll(source: source, sources: sources) }
+            return
+        }
         task = Task { [weak self] in
             do {
                 let pages = try await sources.pages(source, manga: manga, chapter: chapter)
@@ -82,7 +101,14 @@ final class ReaderModel {
             return
         }
         do {
-            let bytes = try await sources.imageData(source, page: page)
+            let bytes: Data
+            if let file = localFiles[index] {
+                bytes = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: file) }.value
+            } else if isLocal {
+                throw CocoaError(.fileNoSuchFile)
+            } else {
+                bytes = try await sources.imageData(source, page: page)
+            }
             guard !Task.isCancelled, states.indices.contains(index) else { return }
             data[index] = bytes
             states[index] = .loaded
@@ -101,6 +127,7 @@ struct ReaderView: View {
 
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
+    @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @State private var model = ReaderModel()
     @State private var index: Int
@@ -113,6 +140,8 @@ struct ReaderView: View {
     @State private var recorded: Set<String> = []
     @State private var pendingStart: Int
     @State private var websiteURL: URL?
+    /// Downloaded chapters finished with "delete after reading" on; removed once the reader leaves them.
+    @State private var finishedDownloads: Set<String> = []
 
     init(source: InstalledSource, manga: SourceManga, chapters: [SourceChapter], startIndex: Int, startPage: Int, bookID: UUID?, mode: ReaderMode) {
         self.source = source
@@ -183,6 +212,7 @@ struct ReaderView: View {
         .onDisappear {
             model.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
+            purgeFinishedDownloads(keeping: nil)
         }
         .onChange(of: page) { _, newValue in pageChanged(newValue) }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
@@ -403,6 +433,7 @@ struct ReaderView: View {
 
     private func openChapter(_ newIndex: Int, startPage: Int) {
         guard chapters.indices.contains(newIndex) else { return }
+        purgeFinishedDownloads(keeping: chapters[newIndex].key)
         index = newIndex
         page = startPage
         pagedSelection = startPage
@@ -410,7 +441,8 @@ struct ReaderView: View {
         pendingStart = startPage
         chapterOpened = Date()
         UIApplication.shared.isIdleTimerDisabled = true
-        model.load(source: source, manga: manga, chapter: chapters[newIndex], sources: sources, startPage: startPage)
+        let local = downloads.localChapter(sourceKey: source.key, mangaKey: manga.key, chapterKey: chapters[newIndex].key)
+        model.load(source: source, manga: manga, chapter: chapters[newIndex], sources: sources, startPage: startPage, local: local)
         if let bookID { library.updatePosition(bookID, chapter: chapters[newIndex], page: startPage) }
     }
 
@@ -421,10 +453,19 @@ struct ReaderView: View {
         if let bookID { library.updatePosition(bookID, chapter: chapter, page: min(newValue, pageCount - 1)) }
         if newValue >= pageCount - 1 && !recorded.contains(chapter.key) {
             recorded.insert(chapter.key)
+            if model.isLocal && ReaderSettings.load().deleteAfterReading { finishedDownloads.insert(chapter.key) }
             if let bookID {
                 library.recordChapter(bookID, chapter: chapter, pages: pageCount, duration: Date().timeIntervalSince(chapterOpened))
             }
         }
+    }
+
+    /// Deletes finished downloads, except the chapter about to be shown (its files may still be loading).
+    private func purgeFinishedDownloads(keeping key: String?) {
+        let targets = finishedDownloads.filter { $0 != key }
+        guard !targets.isEmpty else { return }
+        downloads.deleteChapters(Array(targets), sourceKey: source.key, mangaKey: manga.key)
+        finishedDownloads.subtract(targets)
     }
 }
 
