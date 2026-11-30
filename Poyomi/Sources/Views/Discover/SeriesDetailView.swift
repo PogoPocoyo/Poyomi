@@ -16,6 +16,7 @@ struct SeriesDetailView: View {
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
+    @Environment(AppRouter.self) private var router
     @State private var manga: SourceManga?
     @State private var loading = true
     @State private var errorMessage: String?
@@ -27,6 +28,9 @@ struct SeriesDetailView: View {
     @State private var backdrop: UIImage?
     @State private var heroIn = false
     @State private var confirmRemove = false
+    @State private var migration: MigrationRequest?
+    /// Where the series moved to, followed once the migration sheet has closed.
+    @State private var migratedRoute: SeriesRoute?
 
     init(sourceKey: String, manga: SourceManga) {
         self.sourceKey = sourceKey
@@ -97,6 +101,11 @@ struct SeriesDetailView: View {
                         Button { websiteURL = url } label: { Label("Open Website", systemImage: "globe") }
                     }
                     Button { Task { await load(refresh: true) } } label: { Label("Refresh Chapters", systemImage: "arrow.clockwise") }
+                    if let book, let series = book.series {
+                        Button { migration = MigrationRequest(bookID: book.id, series: series) } label: {
+                            Label("Migrate to Another Source…", systemImage: "arrow.triangle.swap")
+                        }
+                    }
                     if book != nil {
                         Divider()
                         Button(role: .destructive) { confirmRemove = true } label: { Label("Remove from Library", systemImage: "trash") }
@@ -117,6 +126,9 @@ struct SeriesDetailView: View {
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
             SourceWebsiteView(url: item.url)
         }
+        .sheet(item: $migration, onDismiss: followMigration) { request in
+            MigrationView(request: request) { migratedRoute = $0 }
+        }
         .confirmationDialog("Remove from your library?", isPresented: $confirmRemove, titleVisibility: .visible) {
             if let book, downloads.usage(for: book).chapters > 0 {
                 Button("Remove and Delete Downloads", role: .destructive) { removeFromLibrary(book, deletingDownloads: true) }
@@ -129,6 +141,36 @@ struct SeriesDetailView: View {
                 Text(downloads.removalMessage(for: book, base: "Reading progress for this series will be lost."))
             } else {
                 Text("Reading progress for this series will be lost.")
+            }
+        }
+    }
+
+    /// This page belongs to the old source; once the library entry has moved, show the new source's page in its place.
+    private func followMigration() {
+        guard let route = migratedRoute else { return }
+        migratedRoute = nil
+        router.replaceTop(with: .series(route))
+    }
+
+    /// Whether another source might have this series, for the "Find on another source" fallback.
+    private var canSearchElsewhere: Bool {
+        GlobalSearchModel.eligibleSources(sources).contains { $0.key != sourceKey }
+    }
+
+    /// When this source can't load the series: library series can migrate; others open global search for the title.
+    @ViewBuilder
+    private func findElsewhere<S: ButtonStyle>(_ style: S) -> some View {
+        if canSearchElsewhere {
+            if let book, let series = book.series {
+                Button { migration = MigrationRequest(bookID: book.id, series: series) } label: {
+                    Label("Find on another source", systemImage: "arrow.triangle.swap")
+                }
+                .buttonStyle(style)
+            } else {
+                NavigationLink(value: Route.globalSearch(query: current.title)) {
+                    Label("Find on another source", systemImage: "arrow.triangle.swap")
+                }
+                .buttonStyle(style)
             }
         }
     }
@@ -160,7 +202,7 @@ struct SeriesDetailView: View {
                 loading = false
             }
             if let book {
-                let found = library.refreshSeries(book.id, with: detailed)
+                let found = library.refreshSeries(book.id, with: detailed, sourceKey: sourceKey)
                 // Chapters first seen here won't be reported again by the update checker, so auto-download them now.
                 if !found.isEmpty, book.series?.autoDownload == true {
                     let keys = Set(found.map(\.chapterKey))
@@ -396,6 +438,7 @@ struct SeriesDetailView: View {
                             Button("Open website") { websiteURL = url }.buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
                         }
                     }
+                    findElsewhere(SecondaryButtonStyle())
                 }
                 .frame(maxWidth: .infinity)
                 .card()
@@ -440,10 +483,15 @@ struct SeriesDetailView: View {
             Image(systemName: "wifi.slash")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.amber)
-            Text("Showing saved chapters. \(message)")
-                .font(Theme.ui(12))
-                .foregroundStyle(Theme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Showing saved chapters. \(message)")
+                    .font(Theme.ui(12))
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                findElsewhere(PressableStyle())
+                    .font(Theme.ui(13, .semibold))
+                    .foregroundStyle(Theme.amber)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)

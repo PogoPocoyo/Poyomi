@@ -118,6 +118,9 @@ struct RootView: View {
             showAdd = false
             withAnimation(Theme.spring) { tab = .library }
             path = [request.route]
+        } else if request.replacesTop {
+            if !path.isEmpty { path.removeLast() }
+            path.append(request.route)
         } else {
             path.append(request.route)
         }

@@ -228,9 +228,12 @@ final class LibraryStore {
 
     /// Stores freshly fetched details for a library series. When the details carry a chapter list, chapters
     /// missing from the series' baseline are added to the updates feed and returned; the first fetch only records a baseline.
+    /// With `sourceKey`, details are ignored once the series has moved to another source, so a fetch that was in
+    /// flight during a migration can't put the old source's chapters back.
     @discardableResult
-    func refreshSeries(_ bookID: UUID, with manga: SourceManga, at date: Date = Date()) -> [UpdateEntry] {
+    func refreshSeries(_ bookID: UUID, with manga: SourceManga, sourceKey: String? = nil, at date: Date = Date()) -> [UpdateEntry] {
         var found: [UpdateEntry] = []
+        guard let current = book(bookID)?.series, sourceKey == nil || current.sourceKey == sourceKey else { return [] }
         update(bookID) { book in
             guard var series = book.series else { return }
             series.manga = manga.withoutChapters
@@ -253,6 +256,21 @@ final class LibraryStore {
             scheduleSave()
         }
         return found
+    }
+
+    /// Points a library series at another source (see `Migration.plan`). The book keeps its id, status, sessions,
+    /// notes and shelves. Its update entries are dropped: their chapter keys belong to the old source, and the new
+    /// baseline already counts every chapter as known.
+    func migrateSeries(_ bookID: UUID, to link: SeriesLink, coverData: Data?) {
+        guard book(bookID)?.series != nil else { return }
+        update(bookID) { book in
+            book.series = link
+            book.publisher = link.sourceName
+            if let description = link.manga.description, !description.isEmpty { book.summary = description }
+        }
+        if let coverData { setCover(coverData, for: bookID) }
+        updates.removeAll { $0.bookID == bookID }
+        scheduleSave()
     }
 
     /// Records that a series was checked without a usable chapter list (e.g. the source failed), so checks rotate fairly.

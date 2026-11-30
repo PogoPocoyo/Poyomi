@@ -28,6 +28,12 @@ final class GlobalSearchModel {
     private(set) var states: [String: SourceState] = [:]
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var debounce: Task<Void, Never>?
+    /// Sources never searched, e.g. the one a series is being migrated away from.
+    let excludedSourceKeys: Set<String>
+
+    init(excluding excludedSourceKeys: Set<String> = []) {
+        self.excludedSourceKeys = excludedSourceKeys
+    }
 
     /// Sources global search covers: the selected source first, then install order. 18+ sources only when the user
     /// enabled them, matching the source catalog's filter.
@@ -37,6 +43,11 @@ final class GlobalSearchModel {
             visible.insert(visible.remove(at: index), at: 0)
         }
         return visible
+    }
+
+    /// The sources this model searches: the eligible ones minus the excluded ones.
+    func searchedSources(_ sources: SourceManager) -> [InstalledSource] {
+        Self.eligibleSources(sources).filter { !excludedSourceKeys.contains($0.key) }
     }
 
     /// Searches once typing pauses; clearing the text clears results at once.
@@ -70,7 +81,7 @@ final class GlobalSearchModel {
             query = trimmed
             states = [:]
         }
-        let eligible = Self.eligibleSources(sources)
+        let eligible = searchedSources(sources)
         // Forget sources removed (or hidden as 18+) since the last run.
         let keys = Set(eligible.map(\.key))
         states = states.filter { keys.contains($0.key) }

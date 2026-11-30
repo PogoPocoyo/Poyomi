@@ -10,6 +10,8 @@ struct RouteRequest: Equatable {
     var route: Route
     /// Replace the whole stack (and switch to the Library tab) instead of pushing.
     var reset: Bool
+    /// Replace the screen on top instead of pushing, e.g. a series page whose series moved to another source.
+    var replacesTop = false
 }
 
 /// Lets code outside `RootView` ask it to navigate. `RootView` owns the `NavigationStack` path and consumes requests.
@@ -19,6 +21,8 @@ final class AppRouter {
     var pending: RouteRequest?
 
     func push(_ route: Route) { pending = RouteRequest(route: route, reset: false) }
+
+    func replaceTop(with route: Route) { pending = RouteRequest(route: route, reset: false, replacesTop: true) }
 
     /// Opens a series from a notification, or the updates feed when the notification covered several series.
     func open(bookID: UUID?) {

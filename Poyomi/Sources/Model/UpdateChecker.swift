@@ -66,7 +66,7 @@ final class UpdateChecker {
         }
         do {
             let manga = try await sources.details(source, manga: series.manga, refresh: true)
-            let found = library.refreshSeries(bookID, with: manga)
+            let found = library.refreshSeries(bookID, with: manga, sourceKey: series.sourceKey)
             // refreshSeries only stamps the check when the source sent a chapter list.
             if manga.chapters == nil { library.markChecked(bookID) }
             if !found.isEmpty, library.book(bookID)?.series?.autoDownload == true {
