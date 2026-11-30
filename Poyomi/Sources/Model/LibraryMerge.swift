@@ -19,6 +19,49 @@ struct BackupImportResult: Equatable {
     }
 }
 
+/// What restoring a backup's sources would change. Installing a source runs code from its repository, so the
+/// import asks before doing it instead of reinstalling silently.
+struct SourceRestorePlan: Equatable {
+    /// Sources in the backup that aren't installed here, once each.
+    var sources: [BackupSource]
+    /// Repositories that would be added, including the ones those sources come from.
+    var newRepositories: [String]
+
+    init(_ result: BackupImportResult, installedKeys: Set<String>, knownRepositories: [String]) {
+        var seenKeys = Set<String>()
+        sources = result.sources.filter { !installedKeys.contains($0.key) && seenKeys.insert($0.key).inserted }
+        var seenRepos = Set(knownRepositories)
+        newRepositories = (result.repositories + sources.map(\.repository)).filter {
+            URL(string: $0) != nil && seenRepos.insert($0).inserted
+        }
+    }
+
+    var isEmpty: Bool { sources.isEmpty && newRepositories.isEmpty }
+
+    var title: String {
+        sources.isEmpty ? "Add the backup's repositories?"
+            : "Reinstall \(sources.count) \(sources.count == 1 ? "source" : "sources")?"
+    }
+
+    /// Hosts the packages come from, so the person can tell where the code is downloaded from.
+    var hosts: [String] {
+        var seen = Set<String>()
+        return (newRepositories + sources.map(\.repository)).compactMap { URL(string: $0)?.host }
+            .filter { seen.insert($0).inserted }
+    }
+
+    func message(summary: String) -> String {
+        var lines = [summary]
+        if !sources.isEmpty {
+            let names = sources.prefix(5).map(\.name).joined(separator: ", ")
+            let more = sources.count > 5 ? " and \(sources.count - 5) more" : ""
+            lines.append("The backup lists \(names)\(more).")
+        }
+        if !hosts.isEmpty { lines.append("They're downloaded from \(hosts.joined(separator: ", ")) and run inside Poyomi.") }
+        return lines.joined(separator: "\n\n")
+    }
+}
+
 /// Pure rules for merging a backup into an existing library, kept out of the store so they can be unit tested.
 /// Importing never loses progress from either side: books already in the library are merged, not skipped.
 enum LibraryMerge {

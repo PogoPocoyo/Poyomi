@@ -15,6 +15,8 @@ struct InsightsView: View {
     @State private var importMessage: String?
     /// Progress of reinstalling a backup's sources, shown under "Import backup" while it runs.
     @State private var restoreStatus: String?
+    /// Sources and repositories a just-imported backup would add, waiting for the person to confirm.
+    @State private var pendingRestore: PendingRestore?
 
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
 
@@ -71,6 +73,13 @@ struct InsightsView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(importMessage ?? "")
+        }
+        .confirmationDialog(pendingRestore?.plan.title ?? "", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
+                            titleVisibility: .visible, presenting: pendingRestore) { pending in
+            Button(pending.plan.sources.isEmpty ? "Add Repositories" : "Reinstall Sources") { restoreSources(pending.result) }
+            Button("Not Now", role: .cancel) {}
+        } message: { pending in
+            Text(pending.plan.message(summary: pending.summary))
         }
         .confirmationDialog("Erase your entire library?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase Everything", role: .destructive) {
@@ -391,10 +400,15 @@ struct InsightsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 let result = try library.importBackup(data)
-                let reinstalling = sources.missingSources(result.sources).count
+                let plan = SourceRestorePlan(result, installedKeys: Set(sources.installed.map(\.key)),
+                                             knownRepositories: sources.repositories)
                 Haptics.success()
-                importMessage = result.summary(reinstalling: reinstalling)
-                if !result.repositories.isEmpty || reinstalling > 0 { restoreSources(result) }
+                if plan.isEmpty {
+                    importMessage = result.summary(reinstalling: 0)
+                } else {
+                    // The library is already imported; only installing sources waits for a yes.
+                    pendingRestore = PendingRestore(result: result, plan: plan, summary: result.summary(reinstalling: 0))
+                }
             } catch {
                 Haptics.warning()
                 importMessage = "That file isn't a Poyomi backup."
@@ -418,6 +432,12 @@ struct InsightsView: View {
             }
         }
     }
+}
+
+private struct PendingRestore {
+    let result: BackupImportResult
+    let plan: SourceRestorePlan
+    let summary: String
 }
 
 struct StatTile: View {

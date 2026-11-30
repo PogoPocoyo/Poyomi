@@ -275,3 +275,39 @@ final class LibraryImportTests: XCTestCase {
         store.saveNow()
     }
 }
+
+final class SourceRestorePlanTests: XCTestCase {
+    private func source(_ id: String, repo: String = "https://repo.example.com/index.min.json") -> BackupSource {
+        BackupSource(repository: repo, sourceID: id, key: "\(repo)#\(id)", name: id.capitalized, version: 1)
+    }
+
+    func testOnlyMissingSourcesAndUnknownRepositoriesArePlanned() {
+        let installed = source("a")
+        let missing = source("b", repo: "https://other.example.org/index.json")
+        let result = BackupImportResult(added: 1, updated: 0,
+                                        repositories: ["https://repo.example.com/index.min.json", "not a url"],
+                                        sources: [installed, missing, missing])
+        let plan = SourceRestorePlan(result, installedKeys: [installed.key],
+                                     knownRepositories: ["https://repo.example.com/index.min.json"])
+        XCTAssertEqual(plan.sources, [missing])
+        XCTAssertEqual(plan.newRepositories, ["https://other.example.org/index.json"])
+        XCTAssertEqual(plan.hosts, ["other.example.org"])
+        XCTAssertEqual(plan.title, "Reinstall 1 source?")
+        XCTAssertFalse(plan.isEmpty)
+        XCTAssertTrue(plan.message(summary: "Added 1 book.").contains("other.example.org"))
+    }
+
+    func testNothingToRestoreIsEmpty() {
+        let installed = source("a")
+        let result = BackupImportResult(added: 0, updated: 0, repositories: [installed.repository], sources: [installed])
+        let plan = SourceRestorePlan(result, installedKeys: [installed.key], knownRepositories: [installed.repository])
+        XCTAssertTrue(plan.isEmpty)
+    }
+
+    func testRepositoriesOnlyPlan() {
+        let result = BackupImportResult(added: 0, updated: 0, repositories: ["https://new.example.net/i.json"], sources: [])
+        let plan = SourceRestorePlan(result, installedKeys: [], knownRepositories: [])
+        XCTAssertEqual(plan.title, "Add the backup's repositories?")
+        XCTAssertEqual(plan.newRepositories, ["https://new.example.net/i.json"])
+    }
+}
