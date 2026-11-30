@@ -10,7 +10,7 @@ enum LibraryFilter: Hashable {
 }
 
 enum LibrarySort: String, CaseIterable, Identifiable {
-    case recent, title, author, rating, progress
+    case recent, title, author, rating, progress, unread
     var id: String { rawValue }
 
     var title: String {
@@ -20,6 +20,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .author: "Author"
         case .rating: "Rating"
         case .progress: "Progress"
+        case .unread: "Unread Chapters"
         }
     }
 
@@ -30,6 +31,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .author: "person"
         case .rating: "star"
         case .progress: "chart.line.uptrend.xyaxis"
+        case .unread: "bell.badge"
         }
     }
 }
@@ -171,6 +173,7 @@ struct LibraryView: View {
         case .author: result.sort { $0.authorLine.localizedCaseInsensitiveCompare($1.authorLine) == .orderedAscending }
         case .rating: result.sort { ($0.rating, $0.lastActivity) > ($1.rating, $1.lastActivity) }
         case .progress: result.sort { $0.progress > $1.progress }
+        case .unread: result.sort { ($0.series?.unreadCount ?? 0, $0.lastActivity) > ($1.series?.unreadCount ?? 0, $1.lastActivity) }
         }
         return result
     }
@@ -203,6 +206,9 @@ struct LibraryView: View {
                     searchFocused = searching
                 }
                 .contentTransition(.symbolEffect(.replace))
+                if library.books.contains(where: \.isSeries) || !library.updates.isEmpty {
+                    updatesButton
+                }
                 optionsMenu
             }
             // The title shrinks, drifts and blurs away as you scroll.
@@ -234,6 +240,32 @@ struct LibraryView: View {
                 .animation(Theme.spring, value: library.books.count)
             }
         }
+    }
+
+    /// Opens the new-chapters feed; the dot means some entries haven't been looked at.
+    private var updatesButton: some View {
+        let unseen = library.unseenUpdateCount
+        return NavigationLink(value: Route.updates) {
+            Image(systemName: "bell")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.paper)
+                .frame(width: 42, height: 42)
+                .glassBackground(Circle())
+                .overlay(alignment: .topTrailing) {
+                    if unseen > 0 {
+                        Circle()
+                            .fill(Theme.amber)
+                            .frame(width: 10, height: 10)
+                            .shadow(color: Theme.amber.opacity(0.8), radius: 4)
+                            .offset(x: -3, y: 3)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .contentShape(Circle())
+                .animation(Theme.bouncy, value: unseen > 0)
+        }
+        .buttonStyle(PressableStyle(scale: 0.88))
+        .accessibilityLabel(unseen > 0 ? "Updates, \(unseen) new" : "Updates")
     }
 
     private var optionsMenu: some View {
@@ -648,6 +680,13 @@ struct BookTile: View {
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if let unread = book.series?.unreadCount, unread > 0 {
+                        UnreadBadge(count: unread)
+                            .padding(5)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
                 .overlay(alignment: .bottomLeading) {
                     if let series = book.series {
                         HStack(spacing: 3) {
@@ -713,6 +752,9 @@ struct BookRow: View {
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     StatusPill(status: book.status)
+                    if let unread = book.series?.unreadCount, unread > 0 {
+                        UnreadBadge(count: unread, label: "unread")
+                    }
                     if book.status == .reading, book.pageCount != nil || book.isSeries {
                         Text("\(Int(book.progress * 100))%")
                             .font(Theme.ui(12, .bold))
@@ -739,5 +781,22 @@ struct BookRow: View {
         }
         .card(padding: 12, radius: 20)
         .contentShape(Rectangle())
+    }
+}
+
+/// Amber count of a series' unread chapters, on library tiles and rows.
+struct UnreadBadge: View {
+    let count: Int
+    var label: String?
+
+    var body: some View {
+        Text(label.map { "\(count) \($0)" } ?? "\(count)")
+            .font(Theme.ui(10, .bold))
+            .monospacedDigit()
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Theme.amber))
+            .accessibilityLabel("\(count) unread chapters")
     }
 }

@@ -28,11 +28,13 @@ enum Route: Hashable {
     case book(UUID)
     case series(SeriesRoute)
     case sourceResults(SourceResultsRoute)
+    case updates
 }
 
 struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(SourceManager.self) private var sources
+    @Environment(AppRouter.self) private var router
     @State private var tab: AppTab = .library
     @State private var path: [Route] = []
     @State private var showAdd = false
@@ -85,6 +87,8 @@ struct RootView: View {
                     SeriesDetailView(sourceKey: route.sourceKey, manga: route.manga)
                 case .sourceResults(let route):
                     SourceResultsView(route: route)
+                case .updates:
+                    UpdatesView()
                 }
             }
         }
@@ -96,7 +100,24 @@ struct RootView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { path.append(.book(id)) }
             }
         }
-        .onAppear(perform: applyLaunchOptions)
+        .onAppear {
+            applyLaunchOptions()
+            // A notification tapped at launch arrives before this view exists.
+            consume(router.pending)
+        }
+        .onChange(of: router.pending) { _, request in consume(request) }
+    }
+
+    private func consume(_ request: RouteRequest?) {
+        guard let request else { return }
+        router.pending = nil
+        if request.reset {
+            showAdd = false
+            withAnimation(Theme.spring) { tab = .library }
+            path = [request.route]
+        } else {
+            path.append(request.route)
+        }
     }
 
     private var ambientTint: Color {
@@ -115,6 +136,7 @@ struct RootView: View {
         if let raw = LaunchOptions.value(after: "-PoyomiOpenBook"), let index = Int(raw), library.books.indices.contains(index) {
             path = [.book(library.books[index].id)]
         }
+        if LaunchOptions.arguments.contains("-PoyomiOpenUpdates") { path = [.updates] }
         if LaunchOptions.arguments.contains("-PoyomiAdd") { showAdd = true }
         if let sourceID = LaunchOptions.value(after: "-PoyomiInstallSource") {
             Task { await installDemoSource(sourceID) }

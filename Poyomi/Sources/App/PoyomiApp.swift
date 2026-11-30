@@ -5,6 +5,8 @@ struct PoyomiApp: App {
     @State private var library: LibraryStore
     @State private var sources: SourceManager
     @State private var downloads: DownloadStore
+    @State private var checker: UpdateChecker
+    @State private var router: AppRouter
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -15,7 +17,15 @@ struct PoyomiApp: App {
         _library = State(initialValue: store)
         let sourceManager = SourceManager()
         _sources = State(initialValue: sourceManager)
-        _downloads = State(initialValue: DownloadStore(sources: sourceManager))
+        let downloadStore = DownloadStore(sources: sourceManager)
+        _downloads = State(initialValue: downloadStore)
+        // Plain instances first: the background task handler and the notification delegate need these same objects.
+        let updateChecker = UpdateChecker(library: store, sources: sourceManager, downloads: downloadStore)
+        _checker = State(initialValue: updateChecker)
+        let appRouter = AppRouter()
+        _router = State(initialValue: appRouter)
+        NotificationCenterDelegate.install(router: appRouter)
+        BackgroundRefresh.register(checker: updateChecker)
     }
 
     var body: some Scene {
@@ -24,11 +34,28 @@ struct PoyomiApp: App {
                 .environment(library)
                 .environment(sources)
                 .environment(downloads)
+                .environment(checker)
+                .environment(router)
                 .preferredColorScheme(.dark)
+                .task { await foregroundCheck() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { library.saveNow() }
+            switch phase {
+            case .active:
+                Task { await foregroundCheck() }
+            case .background:
+                if library.books.contains(where: \.isSeries) { BackgroundRefresh.schedule() }
+            default:
+                break
+            }
         }
+    }
+
+    /// Throttled check when the app comes forward; `checkIfDue` skips it while another run is going.
+    private func foregroundCheck() async {
+        let found = await checker.checkIfDue()
+        await UpdateNotifications.post(found, library: library)
     }
 }
 

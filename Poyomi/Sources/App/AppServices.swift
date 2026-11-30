@@ -1,0 +1,98 @@
+import BackgroundTasks
+import Foundation
+import Observation
+import os
+import UserNotifications
+
+/// A navigation request from outside the view tree (a notification tap) or from a screen without the path.
+struct RouteRequest: Equatable {
+    let id = UUID()
+    var route: Route
+    /// Replace the whole stack (and switch to the Library tab) instead of pushing.
+    var reset: Bool
+}
+
+/// Lets code outside `RootView` ask it to navigate. `RootView` owns the `NavigationStack` path and consumes requests.
+@MainActor
+@Observable
+final class AppRouter {
+    var pending: RouteRequest?
+
+    func push(_ route: Route) { pending = RouteRequest(route: route, reset: false) }
+
+    /// Opens a series from a notification, or the updates feed when the notification covered several series.
+    func open(bookID: UUID?) {
+        pending = RouteRequest(route: bookID.map(Route.book) ?? .updates, reset: true)
+    }
+}
+
+/// Shows update banners while the app is open and routes notification taps.
+final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate {
+    private let router: AppRouter
+    /// The notification center holds its delegate weakly.
+    private static var installed: NotificationCenterDelegate?
+
+    private init(router: AppRouter) {
+        self.router = router
+    }
+
+    @MainActor
+    static func install(router: AppRouter) {
+        let delegate = NotificationCenterDelegate(router: router)
+        installed = delegate
+        UNUserNotificationCenter.current().delegate = delegate
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let raw = response.notification.request.content.userInfo[UpdateNotifications.bookIDKey] as? String
+        let bookID = raw.flatMap { UUID(uuidString: $0) }
+        let router = self.router
+        Task { @MainActor in router.open(bookID: bookID) }
+        completionHandler()
+    }
+}
+
+/// Best-effort background update checks. iOS decides when (and whether) they run; the foreground check is the reliable path.
+enum BackgroundRefresh {
+    static let identifier = "com.pogopocoyo.poyomi.refresh"
+
+    /// Must run before the app finishes launching (`PoyomiApp.init`). The handler runs on a background queue and hops
+    /// to the main actor for the check.
+    static func register(checker: UpdateChecker) {
+        _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            guard let refresh = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            handle(refresh, checker: checker)
+        }
+    }
+
+    /// Asks for the next refresh no sooner than an hour from now. Fails quietly where unsupported (simulator).
+    static func schedule() {
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            SourceLog.logger.debug("Background refresh not scheduled: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private static func handle(_ task: BGAppRefreshTask, checker: UpdateChecker) {
+        // Queue the next one first so a run that gets cut short still leaves one scheduled.
+        schedule()
+        let work = Task { @MainActor in
+            let found = await checker.checkAll(budget: 20)
+            await UpdateNotifications.post(found, library: checker.library)
+            task.setTaskCompleted(success: !Task.isCancelled)
+        }
+        task.expirationHandler = { work.cancel() }
+    }
+}

@@ -53,6 +53,12 @@ struct SeriesDetailView: View {
         return copy
     }
 
+    /// Found by an update check and not read yet. Opening the series doesn't clear this; reading the chapter does.
+    private func isNew(_ chapter: SourceChapter) -> Bool {
+        guard let book, let series = book.series else { return false }
+        return series.isNew(chapter, in: library.updates, bookID: book.id)
+    }
+
     private func downloadState(_ chapter: SourceChapter) -> DownloadState? {
         downloads.state(sourceKey: sourceKey, mangaKey: current.key, chapterKey: chapter.key)
     }
@@ -81,6 +87,12 @@ struct SeriesDetailView: View {
                         ForEach(ReaderMode.allCases) { mode in Label(mode.title, systemImage: mode.symbol).tag(mode) }
                     }
                     .disabled(book == nil)
+                    if let book {
+                        Toggle(isOn: Binding(get: { self.book?.series?.autoDownload ?? false },
+                                             set: { library.setAutoDownload($0, for: book.id) })) {
+                            Label("Download New Chapters", systemImage: "arrow.down.circle")
+                        }
+                    }
                     if let link = current.url ?? source?.baseURL, let url = URL(string: link) {
                         Button { websiteURL = url } label: { Label("Open Website", systemImage: "globe") }
                     }
@@ -373,7 +385,7 @@ struct SeriesDetailView: View {
                     ForEach(display, id: \.element.id) { index, chapter in
                         ChapterRow(chapter: chapter, read: readKeys.contains(chapter.key),
                                    current: book?.series?.lastChapterKey == chapter.key, tint: tint,
-                                   download: downloadState(chapter))
+                                   download: downloadState(chapter), isNew: isNew(chapter))
                             .onTapGesture {
                                 // The reader needs the installed source, even for downloaded chapters.
                                 guard source != nil else { Haptics.warning(); return }
@@ -492,6 +504,7 @@ struct ChapterRow: View {
     let current: Bool
     let tint: Color
     var download: DownloadState?
+    var isNew = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -513,6 +526,10 @@ struct ChapterRow: View {
                 }
             }
             Spacer()
+            if isNew && !read {
+                TagChip(text: "New", tint: Theme.amber, filled: true)
+                    .scaleEffect(0.85)
+            }
             if let download { downloadBadge(download) }
             if chapter.locked == true {
                 Image(systemName: "lock.fill").foregroundStyle(Theme.tertiaryText)
