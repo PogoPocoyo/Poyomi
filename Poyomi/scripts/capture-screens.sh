@@ -45,6 +45,8 @@ shot 14-see-all-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en
 shot 15-updates 5 -PoyomiDemo -PoyomiOpenUpdates
 # Global search across the sources installed above (MangaDex selected, so its row comes first); sources answer one by one.
 shot 16-global-search 60 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiGlobalSearch "one piece"
+# Settings page: reader defaults, library, updates, storage, sources, backup and about.
+shot 17-settings 5 -PoyomiDemo -PoyomiOpenSettings
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
 if [ -n "${RECORD_VIDEO:-}" ]; then

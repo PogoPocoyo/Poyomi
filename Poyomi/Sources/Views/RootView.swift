@@ -30,6 +30,7 @@ enum Route: Hashable {
     case sourceResults(SourceResultsRoute)
     case globalSearch(query: String)
     case updates
+    case settings
 }
 
 struct RootView: View {
@@ -92,6 +93,8 @@ struct RootView: View {
                     GlobalSearchView(query: query)
                 case .updates:
                     UpdatesView()
+                case .settings:
+                    SettingsView()
                 }
             }
         }
@@ -143,6 +146,7 @@ struct RootView: View {
             path = [.book(library.books[index].id)]
         }
         if LaunchOptions.arguments.contains("-PoyomiOpenUpdates") { path = [.updates] }
+        if LaunchOptions.arguments.contains("-PoyomiOpenSettings") { path = [.settings] }
         if LaunchOptions.arguments.contains("-PoyomiAdd") { showAdd = true }
         if let sourceID = LaunchOptions.value(after: "-PoyomiInstallSource") {
             Task { await installDemoSource(sourceID) }

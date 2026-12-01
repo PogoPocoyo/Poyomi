@@ -1,22 +1,11 @@
 import Charts
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct InsightsView: View {
     @Environment(LibraryStore.self) private var library
-    @Environment(DownloadStore.self) private var downloads
-    @Environment(SourceManager.self) private var sources
     @Environment(\.zoomNamespace) private var zoom
     @State private var year = Calendar.current.component(.year, from: Date())
     @State private var chartRevealed = false
-    @State private var showImporter = false
-    @State private var confirmErase = false
-    @State private var showStorage = false
-    @State private var importMessage: String?
-    /// Progress of reinstalling a backup's sources, shown under "Import backup" while it runs.
-    @State private var restoreStatus: String?
-    /// Sources and repositories a just-imported backup would add, waiting for the person to confirm.
-    @State private var pendingRestore: PendingRestore?
 
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
 
@@ -55,7 +44,7 @@ struct InsightsView: View {
                     topAuthors
                         .staggered(8)
                 }
-                dataSection
+                settingsLink
                     .staggered(9)
             }
             .padding(.horizontal, 20)
@@ -66,30 +55,6 @@ struct InsightsView: View {
         .onAppear {
             withAnimation(.spring(response: 0.9, dampingFraction: 0.8).delay(0.25)) { chartRevealed = true }
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
-            handleImport(result)
-        }
-        .alert("Import", isPresented: Binding(get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(importMessage ?? "")
-        }
-        .confirmationDialog(pendingRestore?.plan.title ?? "", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
-                            titleVisibility: .visible, presenting: pendingRestore) { pending in
-            Button(pending.plan.sources.isEmpty ? "Add Repositories" : "Reinstall Sources") { restoreSources(pending.result) }
-            Button("Not Now", role: .cancel) {}
-        } message: { pending in
-            Text(pending.plan.message(summary: pending.summary))
-        }
-        .confirmationDialog("Erase your entire library?", isPresented: $confirmErase, titleVisibility: .visible) {
-            Button("Erase Everything", role: .destructive) {
-                withAnimation(Theme.spring) { library.eraseEverything() }
-                downloads.deleteAll()
-            }
-        } message: {
-            Text("All books, notes, sessions, shelves and downloaded chapters will be permanently deleted. Export a backup first if you might want them back.")
-        }
-        .sheet(isPresented: $showStorage) { StorageView() }
     }
 
     // MARK: Header
@@ -333,111 +298,21 @@ struct InsightsView: View {
         .card()
     }
 
-    // MARK: Data
+    // MARK: Settings
 
-    private var dataSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Your data").sectionTitle()
-                .padding(.bottom, 8)
-            // Captured here on the main actor; the export itself is written off it.
-            ShareLink(item: LibraryExport(snapshot: library.snapshot, repositories: sources.repositories,
-                                          sources: sources.installed.map { BackupSource($0) }),
-                      preview: SharePreview("Poyomi Library Backup", image: Image(systemName: "books.vertical"))) {
-                dataRow(symbol: "square.and.arrow.up", title: "Export backup", subtitle: "Books, progress, covers and sources as JSON")
+    /// Backup, storage and the rest of "Your data" moved to Settings; this keeps them one tap away.
+    private var settingsLink: some View {
+        NavigationLink(value: Route.settings) {
+            HStack(spacing: 14) {
+                SettingsRowLabel(symbol: "gearshape", title: "Backup, storage and more in Settings")
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.tertiaryText)
             }
-            Divider().overlay(Theme.hairline)
-            Button { showImporter = true } label: {
-                dataRow(symbol: "square.and.arrow.down", title: "Import backup",
-                        subtitle: restoreStatus ?? "Merge a Poyomi backup into this library")
-            }
-            .disabled(restoreStatus != nil)
-            Divider().overlay(Theme.hairline)
-            Button { showStorage = true } label: {
-                dataRow(symbol: "internaldrive", title: "Storage",
-                        subtitle: downloads.totalBytes > 0 ? "\(Format.bytes(downloads.totalBytes)) of downloaded chapters" : "Downloaded chapters and image cache")
-            }
-            Divider().overlay(Theme.hairline)
-            Button {
-                Haptics.soft()
-                withAnimation(Theme.spring) { library.loadSamples() }
-            } label: {
-                dataRow(symbol: "sparkles", title: "Add sample books", subtitle: "A dozen titles to explore Poyomi")
-            }
-            Divider().overlay(Theme.hairline)
-            Button { confirmErase = true } label: {
-                dataRow(symbol: "trash", title: "Erase library", subtitle: "Start over from scratch", destructive: true)
-            }
+            .contentShape(Rectangle())
+            .card(padding: 14, radius: 22)
         }
         .buttonStyle(PressableStyle(scale: 0.98))
-        .card()
     }
-
-    private func dataRow(symbol: String, title: String, subtitle: String, destructive: Bool = false) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(destructive ? Theme.ember : Theme.amber)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill((destructive ? Theme.ember : Theme.amber).opacity(0.12)))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Theme.ui(15, .semibold)).foregroundStyle(destructive ? Theme.ember : Theme.paper)
-                Text(subtitle).font(Theme.ui(12)).foregroundStyle(Theme.tertiaryText)
-            }
-            Spacer()
-            Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.tertiaryText)
-        }
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-    }
-
-    private func handleImport(_ result: Result<URL, Error>) {
-        switch result {
-        case .failure(let error):
-            importMessage = error.localizedDescription
-        case .success(let url):
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let result = try library.importBackup(data)
-                let plan = SourceRestorePlan(result, installedKeys: Set(sources.installed.map(\.key)),
-                                             knownRepositories: sources.repositories)
-                Haptics.success()
-                if plan.isEmpty {
-                    importMessage = result.summary(reinstalling: 0)
-                } else {
-                    // The library is already imported; only installing sources waits for a yes.
-                    pendingRestore = PendingRestore(result: result, plan: plan, summary: result.summary(reinstalling: 0))
-                }
-            } catch {
-                Haptics.warning()
-                importMessage = "That file isn't a Poyomi backup."
-            }
-        }
-    }
-
-    /// Adds the backup's repositories and reinstalls its sources after the library import, which is already applied,
-    /// so a failure here only affects sources.
-    private func restoreSources(_ result: BackupImportResult) {
-        Task { @MainActor in
-            let restored = await sources.restore(repositories: result.repositories, sources: result.sources) { done, total in
-                restoreStatus = done < total ? "Reinstalling sources… \(done + 1) of \(total)" : "Finishing up…"
-            }
-            restoreStatus = nil
-            if !restored.failed.isEmpty {
-                Haptics.warning()
-                importMessage = "Couldn't reinstall \(restored.failed.joined(separator: ", ")). You can add them again from the source list."
-            } else if !restored.installed.isEmpty {
-                importMessage = "Reinstalled \(restored.installed.count) \(restored.installed.count == 1 ? "source" : "sources")."
-            }
-        }
-    }
-}
-
-private struct PendingRestore {
-    let result: BackupImportResult
-    let plan: SourceRestorePlan
-    let summary: String
 }
 
 struct StatTile: View {
@@ -464,28 +339,5 @@ struct StatTile: View {
                 .foregroundStyle(Theme.secondaryText)
         }
         .card(padding: 16, radius: 24)
-    }
-}
-
-/// Transferable wrapper so ShareLink can export a backup file.
-struct LibraryExport: Transferable {
-    let snapshot: LibrarySnapshot
-    let repositories: [String]
-    let sources: [BackupSource]
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .json) { export in
-            var covers: [String: Data] = [:]
-            for book in export.snapshot.books {
-                if let file = book.coverFile, let data = CoverStore.data(named: file) { covers[file] = data }
-            }
-            let backup = LibraryBackup(library: export.snapshot, covers: covers,
-                                       repositories: export.repositories, sources: export.sources)
-            let stamp = Date().formatted(.iso8601.year().month().day())
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Poyomi Backup \(stamp).json")
-            let data = try JSONEncoder.poyomi.encode(backup)
-            try data.write(to: url, options: .atomic)
-            return SentTransferredFile(url)
-        }
     }
 }

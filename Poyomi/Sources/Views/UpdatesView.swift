@@ -6,8 +6,6 @@ struct UpdatesView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(UpdateChecker.self) private var checker
     @Environment(AppRouter.self) private var router
-    @AppStorage(UpdateNotifications.enabledKey) private var notify = false
-    @State private var permissionDenied = false
     @State private var confirmClear = false
 
     private struct DaySection: Identifiable {
@@ -38,7 +36,8 @@ struct UpdatesView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 statusCard
-                notifyCard
+                NotifyNewChaptersToggle()
+                    .card(padding: 14, radius: 20)
                 if library.updates.isEmpty {
                     emptyState
                 } else {
@@ -80,12 +79,6 @@ struct UpdatesView: View {
             }
         }
         .refreshable { await checker.checkAll(budget: nil) }
-        .task {
-            // Surface a denied permission next to the toggle instead of failing silently.
-            guard notify else { return }
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            permissionDenied = settings.authorizationStatus == .denied
-        }
         .confirmationDialog("Clear all updates?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { withAnimation(Theme.spring) { library.clearUpdates() } }
         } message: {
@@ -149,36 +142,6 @@ struct UpdatesView: View {
         }
         .card(padding: 14, radius: 20)
         .animation(Theme.spring, value: checker.isChecking)
-    }
-
-    private var notifyCard: some View {
-        Toggle(isOn: Binding(get: { notify }, set: { setNotify($0) })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Notify about new chapters").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.paper)
-                Text(permissionDenied
-                     ? "Notifications are turned off for Poyomi. Allow them in the Settings app."
-                     : "Checked when you open Poyomi and, when iOS allows, in the background")
-                    .font(Theme.ui(12))
-                    .foregroundStyle(permissionDenied ? Theme.ember : Theme.tertiaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .tint(Theme.amber)
-        .card(padding: 14, radius: 20)
-    }
-
-    /// Permission is asked the first time the toggle goes on, not at launch.
-    private func setNotify(_ on: Bool) {
-        notify = on
-        guard on else {
-            permissionDenied = false
-            return
-        }
-        Task { @MainActor in
-            let granted = await UpdateNotifications.requestPermission()
-            permissionDenied = !granted
-            if !granted { notify = false }
-        }
     }
 
     // MARK: Rows
@@ -252,5 +215,48 @@ struct UpdatesView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 50)
+    }
+}
+
+/// The "Notify about new chapters" switch with its permission flow, shared by the Updates feed and Settings.
+struct NotifyNewChaptersToggle: View {
+    /// Leading icon; the Updates feed shows the switch without one.
+    var symbol: String?
+    @AppStorage(UpdateNotifications.enabledKey) private var notify = false
+    @State private var permissionDenied = false
+
+    init(symbol: String? = nil) {
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { notify }, set: { setNotify($0) })) {
+            SettingsRowLabel(symbol: symbol, title: "Notify about new chapters",
+                             subtitle: permissionDenied
+                                 ? "Notifications are turned off for Poyomi. Allow them in the Settings app."
+                                 : "Checked when you open Poyomi and, when iOS allows, in the background",
+                             subtitleTint: permissionDenied ? Theme.ember : Theme.tertiaryText)
+        }
+        .tint(Theme.amber)
+        .task {
+            // Surface a denied permission next to the toggle instead of failing silently.
+            guard notify else { return }
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            permissionDenied = settings.authorizationStatus == .denied
+        }
+    }
+
+    /// Permission is asked the first time the toggle goes on, not at launch.
+    private func setNotify(_ on: Bool) {
+        notify = on
+        guard on else {
+            permissionDenied = false
+            return
+        }
+        Task { @MainActor in
+            let granted = await UpdateNotifications.requestPermission()
+            permissionDenied = !granted
+            if !granted { notify = false }
+        }
     }
 }

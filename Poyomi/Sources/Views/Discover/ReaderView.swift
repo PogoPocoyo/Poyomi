@@ -793,8 +793,8 @@ private final class WebtoonScrollTracker {
     var offset: CGFloat = 0
 }
 
-/// A row of large option buttons for the reader settings sheet.
-private struct ReaderOptionPicker<Option: Hashable & Identifiable>: View {
+/// A row of large option buttons for the reader settings sheet (also used for the global defaults in Settings).
+struct ReaderOptionPicker<Option: Hashable & Identifiable>: View {
     let options: [Option]
     let selection: Option
     let title: (Option) -> String

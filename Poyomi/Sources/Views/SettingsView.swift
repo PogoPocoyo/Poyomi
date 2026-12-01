@@ -1,0 +1,576 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// App-wide preferences, storage, sources and backup.
+/// Every section is a `section` card filled with `row`, `buttonRow` and `toggleRow`, so a new setting is one call.
+struct SettingsView: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(SourceManager.self) private var sources
+    @Environment(DownloadStore.self) private var downloads
+    @Environment(UpdateChecker.self) private var checker
+    // Same keys as LibraryView, so a change here shows up there and back.
+    @AppStorage("libraryGrid") private var gridLayout = true
+    @AppStorage("librarySort") private var librarySort: LibrarySort = .recent
+    /// Global reader defaults; each change is written back straight away.
+    @State private var reader = ReaderSettings.load()
+    @State private var confirmResetOverrides = false
+    @State private var cacheBytes: Int64?
+    @State private var showStorage = false
+    @State private var showSourceManager = false
+    @State private var showImporter = false
+    @State private var confirmErase = false
+    @State private var importMessage: String?
+    /// Progress of reinstalling a backup's sources, shown under "Import backup" while it runs.
+    @State private var restoreStatus: String?
+    /// Sources and repositories a just-imported backup would add, waiting for the person to confirm.
+    @State private var pendingRestore: PendingRestore?
+
+    private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
+    private var followedCount: Int { UpdateChecker.dueSeries(library.books).count }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header
+                readingSection
+                    .staggered(0)
+                librarySection
+                    .staggered(1)
+                updatesSection
+                    .staggered(2)
+                storageSection
+                    .staggered(3)
+                sourcesSection
+                    .staggered(4)
+                dataSection
+                    .staggered(5)
+                aboutSection
+                    .staggered(6)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 60)
+        }
+        .scrollIndicators(.hidden)
+        .background(AmbientBackground(tint: Theme.mist))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        // The reader may have changed the defaults since this screen was last shown.
+        .onAppear { reader = ReaderSettings.load() }
+        .task { await measureCache() }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            handleImport(result)
+        }
+        .alert("Import", isPresented: Binding(get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importMessage ?? "")
+        }
+        .confirmationDialog(pendingRestore?.plan.title ?? "", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
+                            titleVisibility: .visible, presenting: pendingRestore) { pending in
+            Button(pending.plan.sources.isEmpty ? "Add Repositories" : "Reinstall Sources") { restoreSources(pending.result) }
+            Button("Not Now", role: .cancel) {}
+        } message: { pending in
+            Text(pending.plan.message(summary: pending.summary))
+        }
+        .confirmationDialog("Erase your entire library?", isPresented: $confirmErase, titleVisibility: .visible) {
+            Button("Erase Everything", role: .destructive) {
+                withAnimation(Theme.spring) { library.eraseEverything() }
+                downloads.deleteAll()
+            }
+        } message: {
+            Text("All books, notes, sessions, shelves and downloaded chapters will be permanently deleted. Export a backup first if you might want them back.")
+        }
+        .sheet(isPresented: $showStorage, onDismiss: {
+            // Storage can change the delete-after-reading switch and clear the cache.
+            reader = ReaderSettings.load()
+            Task { await measureCache() }
+        }) {
+            StorageView()
+        }
+        .sheet(isPresented: $showSourceManager) { SourceManagerView() }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Library")
+                .font(Theme.ui(13, .bold))
+                .textCase(.uppercase)
+                .tracking(1.6)
+                .foregroundStyle(Theme.amber)
+            Text("Settings")
+                .font(Theme.display(32, .bold))
+                .foregroundStyle(Theme.paper)
+        }
+    }
+
+    // MARK: Reading
+
+    private var readingSection: some View {
+        section("Reading", footer: "Series where you picked a fit or cropping in the reader keep their own choice.") {
+            Group {
+                VStack(alignment: .leading, spacing: 12) {
+                    SettingsRowLabel(symbol: "aspectratio", title: "Page fit")
+                    ReaderOptionPicker(options: ReaderFit.allCases, selection: reader.fit,
+                                       title: { $0.title }, symbol: { $0.symbol }, onSelect: { setReader(\.fit, $0) })
+                }
+                .padding(.vertical, 8)
+                divider
+                toggleRow("crop", "Crop borders", subtitle: "Trim plain white or black margins", isOn: readerBinding(\.cropBorders))
+                divider
+                toggleRow("hand.tap", "Tap zones", subtitle: "Tap the edges of the page to move", isOn: readerBinding(\.tapZones))
+                divider
+                toggleRow("arrow.left.arrow.right", "Invert taps", isOn: readerBinding(\.invertTaps))
+                    .disabled(!reader.tapZones)
+                    .opacity(reader.tapZones ? 1 : 0.45)
+            }
+            divider
+            Group {
+                toggleRow("lightbulb", "Keep screen on", subtitle: "While a chapter is open", isOn: readerBinding(\.keepScreenOn))
+                divider
+                autoScrollRow
+                divider
+                resetOverridesRow
+            }
+        }
+    }
+
+    private var autoScrollRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                SettingsRowLabel(symbol: "speedometer", title: "Auto-scroll speed", subtitle: "Used in vertical reading")
+                Spacer(minLength: 8)
+                Text("\(Int(reader.autoScrollSpeed)) pt/s")
+                    .font(Theme.ui(13, .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            Slider(value: readerBinding(\.autoScrollSpeed), in: ReaderSettings.autoScrollRange, step: 5)
+                .tint(Theme.amber)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var resetOverridesRow: some View {
+        let count = library.readerOverrideCount
+        return buttonRow("arrow.uturn.backward", "Reset series overrides",
+                         subtitle: count == 0 ? "Every series uses these defaults"
+                                              : "\(count) \(count == 1 ? "series has its" : "series have their") own fit or cropping",
+                         enabled: count > 0) {
+            confirmResetOverrides = true
+        }
+        .confirmationDialog("Reset series overrides?", isPresented: $confirmResetOverrides, titleVisibility: .visible) {
+            Button("Reset") {
+                Haptics.success()
+                withAnimation(Theme.spring) { library.resetReaderOverrides() }
+            }
+        } message: {
+            Text("Every series will use the fit and cropping set here.")
+        }
+    }
+
+    /// Updates one reader default. Reloads first so values only the reader changes (brightness, filter) aren't overwritten.
+    private func setReader<Value>(_ keyPath: WritableKeyPath<ReaderSettings, Value>, _ value: Value) {
+        reader[keyPath: keyPath] = value
+        var stored = ReaderSettings.load()
+        stored[keyPath: keyPath] = value
+        stored.save()
+    }
+
+    private func readerBinding<Value>(_ keyPath: WritableKeyPath<ReaderSettings, Value>) -> Binding<Value> {
+        Binding(get: { reader[keyPath: keyPath] }, set: { setReader(keyPath, $0) })
+    }
+
+    // MARK: Library
+
+    private var librarySection: some View {
+        section("Library") {
+            row("square.grid.2x2", "Layout") {
+                Menu {
+                    Picker("Layout", selection: $gridLayout) {
+                        Label("Covers", systemImage: "square.grid.3x3").tag(true)
+                        Label("List", systemImage: "list.bullet").tag(false)
+                    }
+                } label: {
+                    menuLabel(gridLayout ? "Covers" : "List")
+                }
+            }
+            divider
+            row("arrow.up.arrow.down", "Sort by") {
+                Menu {
+                    Picker("Sort", selection: $librarySort) {
+                        ForEach(LibrarySort.allCases) { option in
+                            Label(option.title, systemImage: option.symbol).tag(option)
+                        }
+                    }
+                } label: {
+                    menuLabel(librarySort.title)
+                }
+            }
+            divider
+            row("target", "Yearly goal", subtitle: "Books to finish in \(String(currentYear))") {
+                goalStepper
+            }
+        }
+    }
+
+    private var goalStepper: some View {
+        HStack(spacing: 6) {
+            goalButton("minus", delta: -1)
+                .disabled(library.yearlyGoal <= 1)
+            Text("\(library.yearlyGoal)")
+                .font(Theme.ui(15, .bold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.paper)
+                .contentTransition(.numericText(value: Double(library.yearlyGoal)))
+                .frame(minWidth: 30)
+            goalButton("plus", delta: 1)
+                .disabled(library.yearlyGoal >= 365)
+        }
+        .animation(Theme.spring, value: library.yearlyGoal)
+    }
+
+    private func goalButton(_ symbol: String, delta: Int) -> some View {
+        Button {
+            Haptics.select()
+            // setGoal clamps to 1...365.
+            library.setGoal(library.yearlyGoal + delta)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Theme.paper)
+                .frame(width: 34, height: 30)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+        }
+        .buttonStyle(PressableStyle(scale: 0.88))
+        .buttonRepeatBehavior(.enabled)
+    }
+
+    // MARK: Updates
+
+    private var updatesSection: some View {
+        section("Updates") {
+            NotifyNewChaptersToggle(symbol: "bell.badge")
+                .padding(.vertical, 8)
+            divider
+            row("clock.arrow.circlepath", checkTitle, subtitle: followedCount == 1 ? "1 series followed" : "\(followedCount) series followed") {
+                if checker.isChecking {
+                    ProgressView().tint(Theme.amber)
+                } else {
+                    Button {
+                        Haptics.tap()
+                        Task { await checker.checkAll(budget: nil) }
+                    } label: {
+                        Text("Check Now")
+                            .font(Theme.ui(13, .bold))
+                            .foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(Capsule().fill(Theme.amber.gradient))
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .disabled(followedCount == 0)
+                    .opacity(followedCount == 0 ? 0.45 : 1)
+                }
+            }
+            .animation(Theme.spring, value: checker.isChecking)
+        }
+    }
+
+    private var checkTitle: String {
+        if checker.isChecking {
+            return "Checking \(min(checker.checked + 1, max(1, checker.total))) of \(max(1, checker.total))…"
+        }
+        return checker.lastRun.map { "Checked \(Format.relative.localizedString(for: $0, relativeTo: Date()))" } ?? "Not checked yet"
+    }
+
+    // MARK: Downloads & storage
+
+    private var storageSection: some View {
+        section("Downloads & storage") {
+            buttonRow("internaldrive", "Storage", subtitle: storageSummary) { showStorage = true }
+            divider
+            toggleRow("trash.circle", "Delete chapters after reading",
+                      subtitle: "Removes a downloaded chapter once you reach its last page",
+                      isOn: readerBinding(\.deleteAfterReading))
+        }
+    }
+
+    private var storageSummary: String {
+        let downloaded = downloads.totalBytes > 0 ? "\(Format.bytes(downloads.totalBytes)) downloaded" : "No downloads"
+        guard let cacheBytes else { return downloaded }
+        return "\(downloaded) · \(Format.bytes(cacheBytes)) image cache"
+    }
+
+    /// Sizing walks every cached file, so it runs off the main thread.
+    private func measureCache() async {
+        let bytes = await Task.detached(priority: .utility) { SourceImageCache.diskUsage }.value
+        withAnimation(Theme.spring) { cacheBytes = bytes }
+    }
+
+    // MARK: Sources
+
+    private var sourcesSection: some View {
+        section("Sources") {
+            buttonRow("puzzlepiece.extension", "Manage sources",
+                      subtitle: sources.installed.isEmpty ? "Add sources and repositories"
+                                                          : "\(sources.installed.count) \(sources.installed.count == 1 ? "source" : "sources") installed") {
+                showSourceManager = true
+            }
+            divider
+            toggleRow("exclamationmark.shield", "Show 18+ sources", subtitle: "Include adult sources when browsing and searching",
+                      isOn: Binding(get: { sources.showAdultSources }, set: { sources.setShowAdultSources($0) }))
+        }
+    }
+
+    // MARK: Data & backup
+
+    private var dataSection: some View {
+        section("Data & backup") {
+            // Captured here on the main actor; the export itself is written off it.
+            ShareLink(item: LibraryExport(snapshot: library.snapshot, repositories: sources.repositories,
+                                          sources: sources.installed.map { BackupSource($0) }),
+                      preview: SharePreview("Poyomi Library Backup", image: Image(systemName: "books.vertical"))) {
+                row("square.and.arrow.up", "Export backup", subtitle: "Books, progress, covers and sources as JSON") { chevron }
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            divider
+            buttonRow("square.and.arrow.down", "Import backup", subtitle: restoreStatus ?? "Merge a Poyomi backup into this library") {
+                showImporter = true
+            }
+            .disabled(restoreStatus != nil)
+            divider
+            buttonRow("sparkles", "Add sample books", subtitle: "A dozen titles to explore Poyomi") {
+                Haptics.soft()
+                withAnimation(Theme.spring) { library.loadSamples() }
+            }
+            divider
+            buttonRow("trash", "Erase library", subtitle: "Start over from scratch", destructive: true) { confirmErase = true }
+        }
+    }
+
+    private func handleImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            importMessage = error.localizedDescription
+        case .success(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let result = try library.importBackup(data)
+                let plan = SourceRestorePlan(result, installedKeys: Set(sources.installed.map(\.key)),
+                                             knownRepositories: sources.repositories)
+                Haptics.success()
+                if plan.isEmpty {
+                    importMessage = result.summary(reinstalling: 0)
+                } else {
+                    // The library is already imported; only installing sources waits for a yes.
+                    pendingRestore = PendingRestore(result: result, plan: plan, summary: result.summary(reinstalling: 0))
+                }
+            } catch {
+                Haptics.warning()
+                importMessage = "That file isn't a Poyomi backup."
+            }
+        }
+    }
+
+    /// Adds the backup's repositories and reinstalls its sources after the library import, which is already applied,
+    /// so a failure here only affects sources.
+    private func restoreSources(_ result: BackupImportResult) {
+        Task { @MainActor in
+            let restored = await sources.restore(repositories: result.repositories, sources: result.sources) { done, total in
+                restoreStatus = done < total ? "Reinstalling sources… \(done + 1) of \(total)" : "Finishing up…"
+            }
+            restoreStatus = nil
+            if !restored.failed.isEmpty {
+                Haptics.warning()
+                importMessage = "Couldn't reinstall \(restored.failed.joined(separator: ", ")). You can add them again from the source list."
+            } else if !restored.installed.isEmpty {
+                importMessage = "Reinstalled \(restored.installed.count) \(restored.installed.count == 1 ? "source" : "sources")."
+            }
+        }
+    }
+
+    // MARK: About
+
+    private var aboutSection: some View {
+        section("About") {
+            row("info.circle", "Poyomi", subtitle: versionText) { EmptyView() }
+            divider
+            Text("Poyomi doesn't host or provide any content. Sources come from repositories you add.")
+                .font(Theme.ui(13))
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
+            if let url = URL(string: "https://github.com/PogoPocoyo/Poyomi") {
+                divider
+                Link(destination: url) {
+                    row("chevron.left.forwardslash.chevron.right", "Source code", subtitle: "github.com/PogoPocoyo/Poyomi") {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.tertiaryText)
+                    }
+                }
+                .buttonStyle(PressableStyle(scale: 0.98))
+            }
+        }
+    }
+
+    private var versionText: String {
+        let info = Bundle.main.infoDictionary
+        guard let version = info?["CFBundleShortVersionString"] as? String else { return "Version unknown" }
+        if let build = info?["CFBundleVersion"] as? String { return "Version \(version) (\(build))" }
+        return "Version \(version)"
+    }
+
+    // MARK: Building blocks
+
+    /// A titled card. Rows inside are separated with `divider`.
+    private func section<Content: View>(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).sectionTitle()
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 4) {
+                content()
+            }
+            .card(padding: 16, radius: 24)
+            if let footer {
+                Text(footer)
+                    .font(Theme.ui(12))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+
+    /// Icon, title and subtitle with any trailing control (a value, a menu, a button).
+    private func row<Trailing: View>(_ symbol: String, _ title: String, subtitle: String? = nil, destructive: Bool = false,
+                                     @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 12) {
+            SettingsRowLabel(symbol: symbol, title: title, subtitle: subtitle, destructive: destructive)
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+
+    /// A whole-row button ending in a chevron. `enabled: false` also dims it.
+    private func buttonRow(_ symbol: String, _ title: String, subtitle: String? = nil, destructive: Bool = false,
+                           enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            row(symbol, title, subtitle: subtitle, destructive: destructive) { chevron }
+        }
+        .buttonStyle(PressableStyle(scale: 0.98))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+
+    private func toggleRow(_ symbol: String, _ title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            SettingsRowLabel(symbol: symbol, title: title, subtitle: subtitle)
+        }
+        .tint(Theme.amber)
+        .padding(.vertical, 8)
+    }
+
+    private func menuLabel(_ text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(Theme.ui(14, .semibold))
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 10, weight: .bold))
+        }
+        .foregroundStyle(Theme.amber)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(Theme.tertiaryText)
+    }
+
+    private var divider: some View {
+        Divider().overlay(Theme.hairline)
+    }
+}
+
+/// The leading part of a settings row: a tinted icon disc, a title and an optional subtitle.
+/// Shared with the Updates feed's notification switch and the Insights link to Settings.
+struct SettingsRowLabel: View {
+    var symbol: String?
+    var title: String
+    var subtitle: String?
+    var tint: Color
+    var subtitleTint: Color
+    var destructive: Bool
+
+    init(symbol: String? = nil, title: String, subtitle: String? = nil, tint: Color = Theme.amber,
+         subtitleTint: Color = Theme.tertiaryText, destructive: Bool = false) {
+        self.symbol = symbol
+        self.title = title
+        self.subtitle = subtitle
+        self.tint = tint
+        self.subtitleTint = subtitleTint
+        self.destructive = destructive
+    }
+
+    private var accent: Color { destructive ? Theme.ember : tint }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(accent.opacity(0.12)))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.ui(15, .semibold))
+                    .foregroundStyle(destructive ? Theme.ember : Theme.paper)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(Theme.ui(12))
+                        .foregroundStyle(subtitleTint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+private struct PendingRestore {
+    let result: BackupImportResult
+    let plan: SourceRestorePlan
+    let summary: String
+}
+
+/// Transferable wrapper so ShareLink can export a backup file.
+struct LibraryExport: Transferable {
+    let snapshot: LibrarySnapshot
+    let repositories: [String]
+    let sources: [BackupSource]
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .json) { export in
+            var covers: [String: Data] = [:]
+            for book in export.snapshot.books {
+                if let file = book.coverFile, let data = CoverStore.data(named: file) { covers[file] = data }
+            }
+            let backup = LibraryBackup(library: export.snapshot, covers: covers,
+                                       repositories: export.repositories, sources: export.sources)
+            let stamp = Date().formatted(.iso8601.year().month().day())
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Poyomi Backup \(stamp).json")
+            let data = try JSONEncoder.poyomi.encode(backup)
+            try data.write(to: url, options: .atomic)
+            return SentTransferredFile(url)
+        }
+    }
+}

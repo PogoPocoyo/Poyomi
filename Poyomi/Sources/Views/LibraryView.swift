@@ -206,6 +206,9 @@ struct LibraryView: View {
                     .textCase(.uppercase)
                     .tracking(1.6)
                     .foregroundStyle(Theme.amber)
+                    // Up to four buttons share this row; shrink the greeting rather than wrap it.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer()
                 CircleIconButton(symbol: searching ? "xmark" : "magnifyingglass") {
                     withAnimation(Theme.spring) {
@@ -218,6 +221,7 @@ struct LibraryView: View {
                 if library.books.contains(where: \.isSeries) || !library.updates.isEmpty {
                     updatesButton
                 }
+                settingsButton
                 optionsMenu
             }
             // The title shrinks, drifts and blurs away as you scroll.
@@ -275,6 +279,19 @@ struct LibraryView: View {
         }
         .buttonStyle(PressableStyle(scale: 0.88))
         .accessibilityLabel(unseen > 0 ? "Updates, \(unseen) new" : "Updates")
+    }
+
+    private var settingsButton: some View {
+        NavigationLink(value: Route.settings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.paper)
+                .frame(width: 42, height: 42)
+                .glassBackground(Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.88))
+        .accessibilityLabel("Settings")
     }
 
     private var optionsMenu: some View {
