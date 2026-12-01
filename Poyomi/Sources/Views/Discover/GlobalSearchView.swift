@@ -87,7 +87,12 @@ struct GlobalSearchResults: View {
                                 isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
                                 titleVisibility: .visible, presenting: picking) { result in
                 ForEach(result.entries, id: \.source.key) { entry in
-                    Button(pickerLabel(entry)) { openEntry(entry) }
+                    Button(pickerLabel(entry)) {
+                        // Let the dialog finish closing first: dismissing the search sheet while it's
+                        // still animating out can be ignored, leaving the sheet open.
+                        picking = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openEntry(entry) }
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
