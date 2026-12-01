@@ -304,7 +304,7 @@ struct CircleIconButton: View {
     }
 }
 
-/// The one search field style: book search, global search and Discover sit side by side, so they must match.
+/// The one search field style, shared by the search sheet, global search and Discover so they match.
 struct SearchField: View {
     let prompt: String
     @Binding var text: String

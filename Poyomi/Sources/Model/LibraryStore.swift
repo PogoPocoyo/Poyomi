@@ -500,7 +500,7 @@ final class LibraryStore {
         Task { await fetchMissingCovers() }
     }
 
-    /// Looks up artwork for books that don't have a cover yet (e.g. samples or manual entries with an ISBN).
+    /// Looks up artwork for books that don't have a cover yet (e.g. samples, or books from older versions or backups).
     func fetchMissingCovers() async {
         let targets = books.filter { $0.coverFile == nil && $0.series == nil }.map { ($0.id, $0.title, $0.authors.first ?? "", $0.isbn) }
         await withTaskGroup(of: (UUID, Data?).self) { group in
