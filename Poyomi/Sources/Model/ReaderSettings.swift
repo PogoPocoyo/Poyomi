@@ -62,6 +62,8 @@ struct ReaderSettings: Equatable {
     var deleteAfterReading = false
     /// Two-page spreads in the paged modes.
     var spreads: ReaderSpreads = .landscape
+    /// Vertical reading: scrolling past the end of a chapter opens the next one.
+    var continuousChapters = true
 
     static let brightnessRange: ClosedRange<Double> = 0.3...1
     static let autoScrollRange: ClosedRange<Double> = 15...300
@@ -77,6 +79,7 @@ struct ReaderSettings: Equatable {
         static let autoScroll = "reader.autoScrollSpeed"
         static let deleteAfterReading = "downloads.deleteAfterReading"
         static let spreads = "reader.spreads"
+        static let continuous = "reader.continuousChapters"
     }
 
     /// The global defaults stored in `defaults`; missing values fall back to the built-in ones.
@@ -96,6 +99,7 @@ struct ReaderSettings: Equatable {
         }
         if defaults.object(forKey: Key.deleteAfterReading) != nil { settings.deleteAfterReading = defaults.bool(forKey: Key.deleteAfterReading) }
         if let raw = defaults.string(forKey: Key.spreads), let spreads = ReaderSpreads(rawValue: raw) { settings.spreads = spreads }
+        if defaults.object(forKey: Key.continuous) != nil { settings.continuousChapters = defaults.bool(forKey: Key.continuous) }
         return settings
     }
 
@@ -111,6 +115,7 @@ struct ReaderSettings: Equatable {
         defaults.set(autoScrollSpeed, forKey: Key.autoScroll)
         defaults.set(deleteAfterReading, forKey: Key.deleteAfterReading)
         defaults.set(spreads.rawValue, forKey: Key.spreads)
+        defaults.set(continuousChapters, forKey: Key.continuous)
     }
 
     /// These settings with a series' overrides applied on top.

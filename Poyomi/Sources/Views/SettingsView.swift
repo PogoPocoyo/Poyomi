@@ -161,6 +161,9 @@ struct SettingsView: View {
             Group {
                 toggleRow("lightbulb", "Keep screen on", subtitle: "While a chapter is open", isOn: readerBinding(\.keepScreenOn))
                 divider
+                toggleRow("arrow.down.to.line", "Continue to next chapter",
+                          subtitle: "Vertical reading opens the next chapter at the end", isOn: readerBinding(\.continuousChapters))
+                divider
                 autoScrollRow
                 divider
                 resetOverridesRow

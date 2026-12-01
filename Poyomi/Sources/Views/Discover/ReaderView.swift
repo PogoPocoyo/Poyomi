@@ -22,11 +22,21 @@ final class ReaderModel {
     /// Pages wider than tall. Observed, so spreads re-pair when one turns up; it only changes when a wide page loads.
     private(set) var widePages: Set<Int> = []
 
+    /// The next chapter's page list, fetched ahead near the end of the current one.
+    @ObservationIgnored private var prefetched: (key: String, pages: [SourcePage])?
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetchingKey: String?
+
     func isWide(_ index: Int) -> Bool { widePages.contains(index) }
 
     func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int,
               local: LocalChapter? = nil) {
         task?.cancel()
+        // A prefetch for this very chapter can stay: its pages are what this load needs. Any other is stale.
+        if prefetchingKey != chapter.key {
+            prefetchTask?.cancel()
+            prefetchingKey = nil
+        }
         phase = .loading
         pages = []
         states = []
@@ -48,9 +58,16 @@ final class ReaderModel {
             task = Task { [weak self] in await self?.fetchAll(source: source, sources: sources) }
             return
         }
+        let ready = prefetched?.key == chapter.key ? prefetched?.pages : nil
+        prefetched = nil
         task = Task { [weak self] in
             do {
-                let pages = try await sources.pages(source, manga: manga, chapter: chapter)
+                let pages: [SourcePage]
+                if let ready {
+                    pages = ready
+                } else {
+                    pages = try await sources.pages(source, manga: manga, chapter: chapter)
+                }
                 guard let self, !Task.isCancelled else { return }
                 self.pages = pages
                 self.states = Array(repeating: .waiting, count: pages.count)
@@ -63,8 +80,38 @@ final class ReaderModel {
         }
     }
 
-    /// Hint from the UI about where the reader is, so nearby pages load first.
-    func focus(_ index: Int) { priority = index }
+    /// Hint from the UI about where the reader is, so nearby pages load first and far ones are let go.
+    func focus(_ index: Int) {
+        priority = index
+        evictFarPages()
+    }
+
+    /// Fetches the next chapter's page list and first images into the image cache, so continuing is instant.
+    /// Not used for downloaded chapters, which are already on disk.
+    func prefetch(_ chapter: SourceChapter, source: InstalledSource, manga: SourceManga, sources: SourceManager) {
+        guard prefetchingKey != chapter.key, prefetched?.key != chapter.key else { return }
+        prefetchTask?.cancel()
+        prefetchingKey = chapter.key
+        prefetchTask = Task { [weak self] in
+            guard let pages = try? await sources.pages(source, manga: manga, chapter: chapter), !Task.isCancelled else { return }
+            self?.prefetched = (key: chapter.key, pages: pages)
+            for page in pages.prefix(ReaderWindow.prefetchPages) where page.text == nil {
+                guard !Task.isCancelled else { return }
+                // Fills the disk cache; the reader reads it back when the chapter opens.
+                _ = try? await sources.imageData(source, page: page)
+            }
+            if self?.prefetchingKey == chapter.key { self?.prefetchingKey = nil }
+        }
+    }
+
+    /// Drops image bytes of pages far from the reader so long chapters don't fill memory. They load again,
+    /// from the disk cache or the download, if the reader comes back.
+    private func evictFarPages() {
+        for index in ReaderWindow.evictable(loaded: Array(data.keys), around: priority) {
+            data[index] = nil
+            if states.indices.contains(index), states[index] == .loaded { states[index] = .waiting }
+        }
+    }
 
     func retry(_ index: Int, source: InstalledSource, sources: SourceManager) {
         guard states.indices.contains(index) else { return }
@@ -72,7 +119,10 @@ final class ReaderModel {
         Task { await fetch(index, source: source, sources: sources) }
     }
 
-    func cancel() { task?.cancel() }
+    func cancel() {
+        task?.cancel()
+        prefetchTask?.cancel()
+    }
 
     /// Loads pages with a few concurrent downloads, always picking the waiting page nearest the reader's position
     /// (pages ahead first). Images are fetched by URLSession, so the engine thread stays free for other requests.
@@ -84,21 +134,21 @@ final class ReaderModel {
         }
     }
 
+    /// Loads pages near the reader. With nothing near to load it waits rather than exiting: moving on brings
+    /// new pages into the window, and evicted pages become wanted again when the reader scrolls back.
     private func worker(source: InstalledSource, sources: SourceManager) async {
-        while !Task.isCancelled, let next = nextPending() {
-            states[next] = .loading
-            await fetch(next, source: source, sources: sources)
+        while !Task.isCancelled {
+            if let next = nextPending() {
+                states[next] = .loading
+                await fetch(next, source: source, sources: sources)
+            } else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
         }
     }
 
     private func nextPending() -> Int? {
-        let pending = states.indices.filter { states[$0] == .waiting }
-        let anchor = priority
-        return pending.min { lhs, rhs in
-            let l = lhs >= anchor ? lhs - anchor : (anchor - lhs) * 4
-            let r = rhs >= anchor ? rhs - anchor : (anchor - rhs) * 4
-            return l < r
-        }
+        ReaderWindow.next(waiting: states.indices.filter { states[$0] == .waiting }, around: priority)
     }
 
     private func fetch(_ index: Int, source: InstalledSource, sources: SourceManager) async {
@@ -118,6 +168,11 @@ final class ReaderModel {
                 bytes = try await sources.imageData(source, page: page)
             }
             guard !Task.isCancelled, states.indices.contains(index) else { return }
+            // The reader may have moved far away while this page loaded; don't hold it.
+            guard ReaderWindow.keeps(index, around: priority) else {
+                states[index] = .waiting
+                return
+            }
             data[index] = bytes
             if let size = SpreadLayout.pixelSize(of: bytes) {
                 sizes[index] = size
@@ -128,6 +183,46 @@ final class ReaderModel {
             guard !Task.isCancelled, states.indices.contains(index) else { return }
             states[index] = .failed(error.localizedDescription)
         }
+    }
+}
+
+/// Which pages the reader loads and keeps in memory around its position. Pure, so it can be unit tested.
+enum ReaderWindow {
+    /// Pages ahead of / behind the reader that are loaded.
+    static let loadAhead = 12
+    static let loadBehind = 4
+    /// Loaded pages are kept a bit further out, so small scrolls back and forth don't reload them.
+    static let keepAhead = 20
+    static let keepBehind = 10
+    /// Images of the next chapter fetched ahead near the end of the current one.
+    static let prefetchPages = 4
+    /// Start prefetching the next chapter this many pages before the end.
+    static let prefetchFromEnd = 5
+
+    static func keeps(_ index: Int, around anchor: Int) -> Bool {
+        index >= anchor - keepBehind && index <= anchor + keepAhead
+    }
+
+    static func loads(_ index: Int, around anchor: Int) -> Bool {
+        index >= anchor - loadBehind && index <= anchor + loadAhead
+    }
+
+    /// The waiting page to load next: inside the load window, nearest first, pages ahead preferred.
+    static func next(waiting: [Int], around anchor: Int) -> Int? {
+        waiting.filter { loads($0, around: anchor) }.min { lhs, rhs in
+            let l = lhs >= anchor ? lhs - anchor : (anchor - lhs) * 4
+            let r = rhs >= anchor ? rhs - anchor : (anchor - rhs) * 4
+            return l == r ? lhs < rhs : l < r
+        }
+    }
+
+    static func evictable(loaded: [Int], around anchor: Int) -> [Int] {
+        loaded.filter { !keeps($0, around: anchor) }.sorted()
+    }
+
+    /// Whether to start fetching the next chapter at this page.
+    static func shouldPrefetch(page: Int, pageCount: Int) -> Bool {
+        pageCount > 0 && page >= pageCount - prefetchFromEnd
     }
 }
 
@@ -774,6 +869,11 @@ struct ReaderView: View {
                                           setGlobal(\.keepScreenOn, newValue)
                                           UIApplication.shared.isIdleTimerDisabled = newValue
                                       }))
+                        if mode == .webtoon {
+                            settingToggle("Continue to next chapter", subtitle: "Opens it when you scroll past the end",
+                                          symbol: "arrow.down.to.line",
+                                          isOn: Binding(get: { settings.continuousChapters }, set: { setGlobal(\.continuousChapters, $0) }))
+                        }
                     }
                     .card(padding: 16, radius: 22)
                 }
@@ -869,12 +969,36 @@ struct ReaderView: View {
         // A spread has both its pages on screen, so progress counts the later one.
         let shown = spreadLayout.map { $0.lastPage(of: $0.spreadIndex(containing: newValue)) } ?? newValue
         if let bookID { library.updatePosition(bookID, chapter: chapter, page: min(shown, pageCount - 1)) }
+        prefetchNextIfNeeded(at: shown)
+        continueIfAtEnd(newValue)
         if shown >= pageCount - 1 && !recorded.contains(chapter.key) {
             recorded.insert(chapter.key)
             if model.isLocal && ReaderSettings.load().deleteAfterReading { finishedDownloads.insert(chapter.key) }
             if let bookID {
                 library.recordChapter(bookID, chapter: chapter, pages: pageCount, duration: Date().timeIntervalSince(chapterOpened))
             }
+        }
+    }
+
+    /// Near the end of an online chapter, fetches the next one's pages so it opens without waiting.
+    private func prefetchNextIfNeeded(at shown: Int) {
+        guard ReaderWindow.shouldPrefetch(page: shown, pageCount: pageCount), chapters.indices.contains(index + 1) else { return }
+        let next = chapters[index + 1]
+        guard next.locked != true,
+              downloads.localChapter(sourceKey: source.key, mangaKey: manga.key, chapterKey: next.key) == nil else { return }
+        model.prefetch(next, source: source, manga: manga, sources: sources)
+    }
+
+    /// Vertical reading flows into the next chapter: once the end card has been on screen for a moment, it opens.
+    private func continueIfAtEnd(_ newValue: Int) {
+        guard mode == .webtoon, settings.continuousChapters, newValue >= pageCount,
+              chapters.indices.contains(index + 1), chapters[index + 1].locked != true else { return }
+        let from = index
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            // Still on the end card of the same chapter: the reader didn't scroll back up.
+            guard index == from, page >= pageCount else { return }
+            Haptics.soft()
+            openChapter(from + 1, startPage: 0)
         }
     }
 
