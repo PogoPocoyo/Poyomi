@@ -43,6 +43,8 @@ struct RootView: View {
     @State private var path: [Route] = []
     /// The open search sheet (tab bar search, "Add a book" buttons), nil when closed.
     @State private var searchRequest: SearchRequest?
+    /// A page picked in the search sheet, pushed once the sheet has finished closing.
+    @State private var routeAfterSearch: Route?
     @State private var didApplyLaunchOptions = false
     @Namespace private var zoom
 
@@ -103,11 +105,12 @@ struct RootView: View {
         }
         .environment(\.zoomNamespace, zoom)
         .tint(Theme.amber)
-        .sheet(item: $searchRequest) { request in
+        // Pushed in onDismiss rather than after a fixed delay: a push while the sheet is still closing can be dropped,
+        // and the close takes longer on slow devices.
+        .sheet(item: $searchRequest, onDismiss: pushRouteAfterSearch) { request in
             SearchSheet(request: request) { route in
+                routeAfterSearch = route
                 searchRequest = nil
-                // Pushed once the sheet is gone, so the new page slides in where you can see it.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { path.append(route) }
             }
         }
         .onAppear {
@@ -129,6 +132,7 @@ struct RootView: View {
         guard let request else { return }
         router.pending = nil
         if request.reset {
+            routeAfterSearch = nil
             searchRequest = nil
             withAnimation(Theme.spring) { tab = .library }
             path = [request.route]
@@ -138,6 +142,12 @@ struct RootView: View {
         } else {
             path.append(request.route)
         }
+    }
+
+    private func pushRouteAfterSearch() {
+        guard let route = routeAfterSearch else { return }
+        routeAfterSearch = nil
+        path.append(route)
     }
 
     private var ambientTint: Color {
@@ -263,8 +273,9 @@ struct FloatingTabBar: View {
                         .font(Theme.ui(14, .bold))
                         .lineLimit(1)
                         .fixedSize()
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .leading)),
-                                                removal: .opacity.animation(.easeOut(duration: 0.1))))
+                        .transition(reduceMotion ? AnyTransition.opacity
+                                    : AnyTransition.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .leading)),
+                                                  removal: .opacity.animation(.easeOut(duration: 0.1))))
                 }
             }
             .foregroundStyle(selected ? Theme.ink : Theme.paper.opacity(0.72))

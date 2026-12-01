@@ -48,7 +48,8 @@ struct BookSearchContent: View {
         .onAppear {
             guard scanRequested else { return }
             scanRequested = false
-            startScan()
+            // Waits for the sheet to finish opening: presenting the scanner (or its alert) mid-transition fails.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { startScan() }
         }
         .fullScreenCover(isPresented: $showScanner) {
             ScannerSheet { isbn in
