@@ -6,6 +6,8 @@ struct BackupImportResult: Equatable {
     var updated: Int
     var repositories: [String]
     var sources: [BackupSource]
+    /// The backup's settings, applied by the caller after the library merge. Nil for backups older than version 4.
+    var preferences: BackupPreferences? = nil
 
     /// The short line shown after an import, e.g. "Added 3 books, updated 2, reinstalling 4 sources."
     func summary(reinstalling count: Int) -> String {
@@ -13,9 +15,10 @@ struct BackupImportResult: Equatable {
         if added > 0 { parts.append("added \(added) \(added == 1 ? "book" : "books")") }
         if updated > 0 { parts.append(added > 0 ? "updated \(updated)" : "updated \(updated) \(updated == 1 ? "book" : "books")") }
         if count > 0 { parts.append("reinstalling \(count) \(count == 1 ? "source" : "sources")") }
-        guard !parts.isEmpty else { return "Everything in that backup is already in your library." }
+        let settings = preferences == nil ? "" : " Restored your settings."
+        guard !parts.isEmpty else { return "Everything in that backup is already in your library." + settings }
         let text = parts.joined(separator: ", ")
-        return text.prefix(1).uppercased() + String(text.dropFirst()) + "."
+        return text.prefix(1).uppercased() + String(text.dropFirst()) + "." + settings
     }
 }
 

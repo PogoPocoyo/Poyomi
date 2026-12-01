@@ -6,6 +6,12 @@ enum AppSettings {
     static let downloadsWifiOnlyKey = "downloads.wifiOnly"
     static let imageCacheLimitKey = "imageCache.limit"
     static let reduceMotionKey = "appearance.reduceMotion"
+    static let libraryGridKey = "libraryGrid"
+    static let librarySortKey = "librarySort"
+    static let autoBackupFrequencyKey = "backup.frequency"
+    static let autoBackupKeepKey = "backup.keep"
+    /// Seconds since 1970, so `@AppStorage` can read it as a `Double`; 0 means never.
+    static let lastAutoBackupKey = "backup.lastAuto"
 
     /// Chapter downloads wait for Wi-Fi (or a wired connection) instead of using mobile data.
     static var downloadsWifiOnly: Bool {
@@ -14,16 +20,54 @@ enum AppSettings {
     }
 
     static var imageCacheLimit: ImageCacheLimit {
-        get {
-            guard UserDefaults.standard.object(forKey: imageCacheLimitKey) != nil else { return .default }
-            return ImageCacheLimit(rawValue: UserDefaults.standard.integer(forKey: imageCacheLimitKey)) ?? .default
-        }
+        get { imageCacheLimit(in: .standard) }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: imageCacheLimitKey) }
     }
 
+    static func imageCacheLimit(in defaults: UserDefaults) -> ImageCacheLimit {
+        guard defaults.object(forKey: imageCacheLimitKey) != nil else { return .default }
+        return ImageCacheLimit(rawValue: defaults.integer(forKey: imageCacheLimitKey)) ?? .default
+    }
+
     static var reduceMotion: ReduceMotionSetting {
-        get { UserDefaults.standard.string(forKey: reduceMotionKey).flatMap(ReduceMotionSetting.init(rawValue:)) ?? .system }
+        get { reduceMotion(in: .standard) }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: reduceMotionKey) }
+    }
+
+    static func reduceMotion(in defaults: UserDefaults) -> ReduceMotionSetting {
+        defaults.string(forKey: reduceMotionKey).flatMap(ReduceMotionSetting.init(rawValue:)) ?? .system
+    }
+
+    /// The library shows covers (true, the default) or a list.
+    static func libraryGrid(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: libraryGridKey) == nil ? true : defaults.bool(forKey: libraryGridKey)
+    }
+
+    static func librarySort(in defaults: UserDefaults) -> LibrarySort {
+        defaults.string(forKey: librarySortKey).flatMap(LibrarySort.init(rawValue:)) ?? .recent
+    }
+
+    static var autoBackupFrequency: AutoBackupFrequency {
+        get { UserDefaults.standard.string(forKey: autoBackupFrequencyKey).flatMap(AutoBackupFrequency.init(rawValue:)) ?? .off }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: autoBackupFrequencyKey) }
+    }
+
+    /// How many automatic backups to keep; one of `AutoBackup.keepOptions`.
+    static var autoBackupKeep: Int {
+        get {
+            let stored = UserDefaults.standard.integer(forKey: autoBackupKeepKey)
+            return AutoBackup.keepOptions.contains(stored) ? stored : AutoBackup.defaultKeep
+        }
+        set { UserDefaults.standard.set(newValue, forKey: autoBackupKeepKey) }
+    }
+
+    /// When a backup was last written to the Backups folder, automatically or with "Back up now".
+    static var lastAutoBackup: Date? {
+        get {
+            let seconds = UserDefaults.standard.double(forKey: lastAutoBackupKey)
+            return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+        }
+        set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lastAutoBackupKey) }
     }
 }
 

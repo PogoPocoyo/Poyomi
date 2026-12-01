@@ -187,13 +187,15 @@ struct LibrarySnapshot: Codable {
 struct LibraryBackup: Codable {
     /// 2 adds series chapter lists, update baselines, the updates feed and reader preferences.
     /// 3 adds source repositories and installed sources, so a fresh install can reinstall them.
-    var version = 3
+    /// 4 adds app and reader settings.
+    var version = 4
     var exported = Date()
     var library: LibrarySnapshot
     var covers: [String: Data]
-    // Optional so v1/v2 backups still decode.
+    // Optional so older backups still decode.
     var repositories: [String]? = nil
     var sources: [BackupSource]? = nil
+    var preferences: BackupPreferences? = nil
 }
 
 extension LibraryBackup {
@@ -217,6 +219,75 @@ struct BackupSource: Codable, Hashable {
 extension BackupSource {
     init(_ source: InstalledSource) {
         self.init(repository: source.repository, sourceID: source.sourceID, key: source.key, name: source.name, version: source.version)
+    }
+}
+
+/// App and reader settings carried in a backup. Every field is optional and enums travel as raw values, so a backup
+/// from another version still decodes; a missing or unrecognised value leaves that setting as it is.
+/// Notification permission and the new-chapter alerts switch are left out: they depend on this device's permission.
+struct BackupPreferences: Codable, Equatable {
+    // Reader defaults (`ReaderSettings`).
+    var fit: String? = nil
+    var cropBorders: Bool? = nil
+    var tapZones: Bool? = nil
+    var invertTaps: Bool? = nil
+    var brightness: Double? = nil
+    var filter: String? = nil
+    var keepScreenOn: Bool? = nil
+    var autoScrollSpeed: Double? = nil
+    var spreads: String? = nil
+    var deleteAfterReading: Bool? = nil
+    // App settings (`AppSettings`).
+    var downloadsWifiOnly: Bool? = nil
+    var imageCacheLimit: Int? = nil
+    var reduceMotion: String? = nil
+    var libraryGrid: Bool? = nil
+    var librarySort: String? = nil
+}
+
+extension BackupPreferences {
+    /// The settings currently in effect in `defaults`, built-in defaults included.
+    static func collect(from defaults: UserDefaults = .standard) -> BackupPreferences {
+        let reader = ReaderSettings.load(from: defaults)
+        return BackupPreferences(
+            fit: reader.fit.rawValue, cropBorders: reader.cropBorders, tapZones: reader.tapZones, invertTaps: reader.invertTaps,
+            brightness: reader.brightness, filter: reader.filter.rawValue, keepScreenOn: reader.keepScreenOn,
+            autoScrollSpeed: reader.autoScrollSpeed, spreads: reader.spreads.rawValue, deleteAfterReading: reader.deleteAfterReading,
+            downloadsWifiOnly: defaults.bool(forKey: AppSettings.downloadsWifiOnlyKey),
+            imageCacheLimit: AppSettings.imageCacheLimit(in: defaults).rawValue,
+            reduceMotion: AppSettings.reduceMotion(in: defaults).rawValue,
+            libraryGrid: AppSettings.libraryGrid(in: defaults),
+            librarySort: AppSettings.librarySort(in: defaults).rawValue)
+    }
+
+    /// Writes the values present here into `defaults`, skipping raw values this version doesn't know.
+    func apply(to defaults: UserDefaults = .standard) {
+        var reader = ReaderSettings.load(from: defaults)
+        if let fit = fit.flatMap(ReaderFit.init(rawValue:)) { reader.fit = fit }
+        if let cropBorders { reader.cropBorders = cropBorders }
+        if let tapZones { reader.tapZones = tapZones }
+        if let invertTaps { reader.invertTaps = invertTaps }
+        if let brightness, brightness.isFinite {
+            reader.brightness = min(max(brightness, ReaderSettings.brightnessRange.lowerBound), ReaderSettings.brightnessRange.upperBound)
+        }
+        if let filter = filter.flatMap(ReaderFilter.init(rawValue:)) { reader.filter = filter }
+        if let keepScreenOn { reader.keepScreenOn = keepScreenOn }
+        if let autoScrollSpeed, autoScrollSpeed.isFinite {
+            reader.autoScrollSpeed = min(max(autoScrollSpeed, ReaderSettings.autoScrollRange.lowerBound), ReaderSettings.autoScrollRange.upperBound)
+        }
+        if let spreads = spreads.flatMap(ReaderSpreads.init(rawValue:)) { reader.spreads = spreads }
+        if let deleteAfterReading { reader.deleteAfterReading = deleteAfterReading }
+        reader.save(to: defaults)
+
+        if let downloadsWifiOnly { defaults.set(downloadsWifiOnly, forKey: AppSettings.downloadsWifiOnlyKey) }
+        if let limit = imageCacheLimit.flatMap(ImageCacheLimit.init(rawValue:)) {
+            defaults.set(limit.rawValue, forKey: AppSettings.imageCacheLimitKey)
+        }
+        if let motion = reduceMotion.flatMap(ReduceMotionSetting.init(rawValue:)) {
+            defaults.set(motion.rawValue, forKey: AppSettings.reduceMotionKey)
+        }
+        if let libraryGrid { defaults.set(libraryGrid, forKey: AppSettings.libraryGridKey) }
+        if let sort = librarySort.flatMap(LibrarySort.init(rawValue:)) { defaults.set(sort.rawValue, forKey: AppSettings.librarySortKey) }
     }
 }
 

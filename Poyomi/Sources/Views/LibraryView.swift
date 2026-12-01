@@ -43,8 +43,8 @@ struct LibraryView: View {
     @Environment(DownloadStore.self) private var downloads
     @Environment(\.zoomNamespace) private var zoom
     @State private var filter: LibraryFilter = .all
-    @AppStorage("librarySort") private var sort: LibrarySort = .recent
-    @AppStorage("libraryGrid") private var gridLayout = true
+    @AppStorage(AppSettings.librarySortKey) private var sort: LibrarySort = .recent
+    @AppStorage(AppSettings.libraryGridKey) private var gridLayout = true
     @State private var query = ""
     @State private var searching = false
     @FocusState private var searchFocused: Bool

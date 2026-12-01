@@ -15,7 +15,7 @@ A personal library for iPhone and iPad — books, manga, manhwa and manhua in on
 - **Reading desk**: a carousel of what you're reading with 3D page-flip scrolling, quick page logging, a 7-day activity chart, your streak and an "Up next" row.
 - **Reading sessions**: a full-screen timer that keeps the screen awake and estimates time left from your own pace.
 - **Insights**: a yearly goal ring with pace, pages and hours read, pages-by-month chart, library breakdown and most-shelved authors.
-- **Your data stays on the device**: export and import a full JSON backup (covers, sources and repositories included; importing merges reading progress and reinstalls missing sources), or load a sample library.
+- **Your data stays on the device**: export and import a full JSON backup (covers, sources, repositories and settings included; importing merges reading progress and reinstalls missing sources), turn on daily or weekly automatic backups that appear in the Files app, or load a sample library.
 
 ## Repository layout
 

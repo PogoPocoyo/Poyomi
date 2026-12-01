@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// App-wide preferences, storage, sources and backup.
@@ -9,11 +10,15 @@ struct SettingsView: View {
     @Environment(DownloadStore.self) private var downloads
     @Environment(UpdateChecker.self) private var checker
     // Same keys as LibraryView, so a change here shows up there and back.
-    @AppStorage("libraryGrid") private var gridLayout = true
-    @AppStorage("librarySort") private var librarySort: LibrarySort = .recent
+    @AppStorage(AppSettings.libraryGridKey) private var gridLayout = true
+    @AppStorage(AppSettings.librarySortKey) private var librarySort: LibrarySort = .recent
     @AppStorage(AppSettings.imageCacheLimitKey) private var cacheLimit: ImageCacheLimit = ImageCacheLimit.default
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
+    @AppStorage(AppSettings.autoBackupFrequencyKey) private var backupFrequency: AutoBackupFrequency = .off
+    @AppStorage(AppSettings.autoBackupKeepKey) private var backupKeep = AutoBackup.defaultKeep
+    @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.openURL) private var openURL
     /// Global reader defaults; each change is written back straight away.
     @State private var reader = ReaderSettings.load()
     @State private var confirmResetOverrides = false
@@ -28,6 +33,9 @@ struct SettingsView: View {
     @State private var restoreStatus: String?
     /// Sources and repositories a just-imported backup would add, waiting for the person to confirm.
     @State private var pendingRestore: PendingRestore?
+    @State private var backingUp = false
+    @State private var backedUpJustNow = false
+    @State private var backupError: String?
 
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
     private var followedCount: Int { UpdateChecker.dueSeries(library.books).count }
@@ -61,7 +69,10 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         // The reader may have changed the defaults since this screen was last shown.
-        .onAppear { reader = ReaderSettings.load() }
+        .onAppear {
+            reader = ReaderSettings.load()
+            backedUpJustNow = false
+        }
         .task { await measureCache() }
         .onChange(of: cacheLimit) { old, new in
             // Only a lower limit can leave the cache over it; trim now rather than at the next launch.
@@ -430,10 +441,9 @@ struct SettingsView: View {
     private var dataSection: some View {
         section("Data & backup") {
             // Captured here on the main actor; the export itself is written off it.
-            ShareLink(item: LibraryExport(snapshot: library.snapshot, repositories: sources.repositories,
-                                          sources: sources.installed.map { BackupSource($0) }),
+            ShareLink(item: LibraryExport(contents: BackupContents(library: library, sources: sources)),
                       preview: SharePreview("Poyomi Library Backup", image: Image(systemName: "books.vertical"))) {
-                row("square.and.arrow.up", "Export backup", subtitle: "Books, progress, covers and sources as JSON") { chevron }
+                row("square.and.arrow.up", "Export backup", subtitle: "Books, progress, covers, sources and settings as JSON") { chevron }
             }
             .buttonStyle(PressableStyle(scale: 0.98))
             divider
@@ -441,6 +451,8 @@ struct SettingsView: View {
                 showImporter = true
             }
             .disabled(restoreStatus != nil)
+            divider
+            autoBackupRows
             divider
             buttonRow("sparkles", "Add sample books", subtitle: "A dozen titles to explore Poyomi") {
                 Haptics.soft()
@@ -461,6 +473,7 @@ struct SettingsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 let result = try library.importBackup(data)
+                if let preferences = result.preferences { applyRestored(preferences) }
                 let plan = SourceRestorePlan(result, installedKeys: Set(sources.installed.map(\.key)),
                                              knownRepositories: sources.repositories)
                 Haptics.success()
@@ -474,6 +487,111 @@ struct SettingsView: View {
                 Haptics.warning()
                 importMessage = "That file isn't a Poyomi backup."
             }
+        }
+    }
+
+    /// Applies settings from a backup, then refreshes the copies this screen and the download queue keep in memory.
+    /// `@AppStorage` values follow `UserDefaults` on their own.
+    private func applyRestored(_ preferences: BackupPreferences) {
+        preferences.apply()
+        reader = ReaderSettings.load()
+        downloads.setWifiOnly(AppSettings.downloadsWifiOnly)
+    }
+
+    // MARK: Automatic backups
+
+    @ViewBuilder
+    private var autoBackupRows: some View {
+        row("calendar.badge.clock", "Automatic backups", subtitle: "Saved to Poyomi's folder in the Files app") {
+            Menu {
+                Picker("Automatic backups", selection: $backupFrequency) {
+                    ForEach(AutoBackupFrequency.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+            } label: {
+                menuLabel(backupFrequency.title)
+            }
+        }
+        if backupFrequency != .off {
+            divider
+            row("tray.full", "Keep", subtitle: "Older automatic backups are deleted") {
+                Menu {
+                    Picker("Keep", selection: $backupKeep) {
+                        ForEach(AutoBackup.keepOptions, id: \.self) { count in
+                            Text("\(count) backups").tag(count)
+                        }
+                    }
+                } label: {
+                    menuLabel("\(backupKeep) backups")
+                }
+            }
+        }
+        divider
+        Button { backUpNow() } label: {
+            row("archivebox", "Back up now", subtitle: backupSubtitle) {
+                if backingUp {
+                    ProgressView().tint(Theme.secondaryText)
+                } else {
+                    chevron
+                }
+            }
+        }
+        .buttonStyle(PressableStyle(scale: 0.98))
+        .disabled(backingUp)
+        .alert("Couldn't back up", isPresented: Binding(get: { backupError != nil }, set: { if !$0 { backupError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(backupError ?? "")
+        }
+        if let filesURL {
+            divider
+            Button {
+                // The app's folder only shows in Files once it has something in it.
+                try? FileManager.default.createDirectory(at: AutoBackup.directory, withIntermediateDirectories: true)
+                openURL(filesURL)
+            } label: {
+                row("folder", "Show in Files", subtitle: "Backups are in the Backups folder") {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.tertiaryText)
+                }
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+        }
+    }
+
+    private var backupSubtitle: String {
+        if backingUp { return "Backing up…" }
+        if backedUpJustNow { return "Backed up just now" }
+        guard lastBackup > 0 else { return "No backups yet" }
+        let date = Date(timeIntervalSince1970: lastBackup)
+        return "Last backup \(Format.relative.localizedString(for: date, relativeTo: Date()))"
+    }
+
+    /// Opens the Files app at Poyomi's folder. Nil, hiding the row, where Files can't be opened this way.
+    private var filesURL: URL? {
+        guard let url = URL(string: "shareddocuments://" + URL.documentsDirectory.path(percentEncoded: true)),
+              UIApplication.shared.canOpenURL(url) else { return nil }
+        return url
+    }
+
+    private func backUpNow() {
+        Haptics.tap()
+        backingUp = true
+        backedUpJustNow = false
+        Task { @MainActor in
+            do {
+                // Nil when an automatic backup was already being written; that one stands in for this.
+                if try await AutoBackup.backUp(library: library, sources: sources) != nil {
+                    Haptics.success()
+                    backedUpJustNow = true
+                }
+            } catch {
+                Haptics.warning()
+                backupError = error.localizedDescription
+            }
+            backingUp = false
         }
     }
 
@@ -654,23 +772,15 @@ private struct PendingRestore {
     let summary: String
 }
 
-/// Transferable wrapper so ShareLink can export a backup file.
+/// Transferable wrapper so ShareLink can export a backup file. Built the same way as automatic backups.
 struct LibraryExport: Transferable {
-    let snapshot: LibrarySnapshot
-    let repositories: [String]
-    let sources: [BackupSource]
+    let contents: BackupContents
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .json) { export in
-            var covers: [String: Data] = [:]
-            for book in export.snapshot.books {
-                if let file = book.coverFile, let data = CoverStore.data(named: file) { covers[file] = data }
-            }
-            let backup = LibraryBackup(library: export.snapshot, covers: covers,
-                                       repositories: export.repositories, sources: export.sources)
             let stamp = Date().formatted(.iso8601.year().month().day())
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("Poyomi Backup \(stamp).json")
-            let data = try JSONEncoder.poyomi.encode(backup)
+            let data = try export.contents.encoded()
             try data.write(to: url, options: .atomic)
             return SentTransferredFile(url)
         }

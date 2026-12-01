@@ -220,16 +220,16 @@ final class BackupFormatTests: XCTestCase {
         XCTAssertThrowsError(try LibraryBackup.decode(Data(#"{"hello":1}"#.utf8)))
     }
 
-    func testV3RoundTripKeepsSourcesAndRepositories() throws {
+    func testRoundTripKeepsSourcesAndRepositories() throws {
         let source = BackupSource(repository: "https://example.com/index.min.json", sourceID: "en.example",
                                   key: "https://example.com/index.min.json#en.example", name: "Example", version: 3)
         let book = Book(title: "T", authors: [])
         let backup = LibraryBackup(library: LibrarySnapshot(books: [book], shelves: [], yearlyGoal: 5),
                                    covers: ["x.jpg": Data([9])],
                                    repositories: ["https://example.com/index.min.json"], sources: [source])
-        XCTAssertEqual(backup.version, 3)
+        XCTAssertEqual(backup.version, 4)
         let decoded = try LibraryBackup.decode(JSONEncoder.poyomi.encode(backup))
-        XCTAssertEqual(decoded.version, 3)
+        XCTAssertEqual(decoded.version, 4)
         XCTAssertEqual(decoded.repositories, ["https://example.com/index.min.json"])
         XCTAssertEqual(decoded.sources, [source])
         XCTAssertEqual(decoded.covers, ["x.jpg": Data([9])])

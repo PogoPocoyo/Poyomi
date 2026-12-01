@@ -25,7 +25,7 @@ struct PoyomiApp: App {
         let appRouter = AppRouter()
         _router = State(initialValue: appRouter)
         NotificationCenterDelegate.install(router: appRouter)
-        BackgroundRefresh.register(checker: updateChecker)
+        BackgroundRefresh.register(checker: updateChecker, sources: sourceManager)
         // Deferred so launch isn't competing with a walk over the image cache.
         SourceImageCache.scheduleTrim(after: 8)
     }
@@ -47,7 +47,10 @@ struct PoyomiApp: App {
             case .active:
                 Task { await foregroundCheck() }
             case .background:
-                if library.books.contains(where: \.isSeries) { BackgroundRefresh.schedule() }
+                if library.books.contains(where: \.isSeries) || AppSettings.autoBackupFrequency != .off {
+                    BackgroundRefresh.schedule()
+                }
+                AutoBackup.backUpInBackgroundIfDue(library: library, sources: sources)
             default:
                 break
             }

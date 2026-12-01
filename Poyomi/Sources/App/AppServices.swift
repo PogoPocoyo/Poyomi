@@ -62,19 +62,20 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
     }
 }
 
-/// Best-effort background update checks. iOS decides when (and whether) they run; the foreground check is the reliable path.
+/// Best-effort background update checks, plus a due automatic backup. iOS decides when (and whether) they run;
+/// the foreground check and the backup when the app is left are the reliable paths.
 enum BackgroundRefresh {
     static let identifier = "com.pogopocoyo.poyomi.refresh"
 
     /// Must run before the app finishes launching (`PoyomiApp.init`). The handler runs on a background queue and hops
     /// to the main actor for the check.
-    static func register(checker: UpdateChecker) {
+    static func register(checker: UpdateChecker, sources: SourceManager) {
         _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
-            handle(refresh, checker: checker)
+            handle(refresh, checker: checker, sources: sources)
         }
     }
 
@@ -89,7 +90,7 @@ enum BackgroundRefresh {
         }
     }
 
-    private static func handle(_ task: BGAppRefreshTask, checker: UpdateChecker) {
+    private static func handle(_ task: BGAppRefreshTask, checker: UpdateChecker, sources: SourceManager) {
         // Queue the next one first so a run that gets cut short still leaves one scheduled.
         schedule()
         // A source request in flight can outlast the expiration, so expiry completes the task itself;
@@ -105,6 +106,13 @@ enum BackgroundRefresh {
         let work = Task { @MainActor in
             let found = await checker.checkAll(budget: 20)
             await UpdateNotifications.post(found, library: checker.library)
+            if !Task.isCancelled {
+                do {
+                    try await AutoBackup.backUpIfDue(library: checker.library, sources: sources)
+                } catch {
+                    SourceLog.logger.error("Automatic backup failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
             complete(!Task.isCancelled)
         }
         task.expirationHandler = {

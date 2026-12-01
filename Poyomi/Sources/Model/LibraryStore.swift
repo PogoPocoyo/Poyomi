@@ -468,7 +468,8 @@ final class LibraryStore {
 
     /// Merges a backup (any version, or a bare library file) into the library. Books already here, by id or as the
     /// same series on the same source, are merged so progress from both sides is kept (see `LibraryMerge`).
-    /// The result carries the backup's repositories and sources; reinstalling them is up to `SourceManager`.
+    /// The result carries the backup's repositories, sources and settings; reinstalling sources is up to `SourceManager`,
+    /// applying settings up to the caller.
     @discardableResult
     func importBackup(_ data: Data) throws -> BackupImportResult {
         let backup = try LibraryBackup.decode(data)
@@ -481,7 +482,8 @@ final class LibraryStore {
         updates = outcome.updates
         scheduleSave()
         return BackupImportResult(added: outcome.added, updated: outcome.updated,
-                                  repositories: backup.repositories ?? [], sources: backup.sources ?? [])
+                                  repositories: backup.repositories ?? [], sources: backup.sources ?? [],
+                                  preferences: backup.preferences)
     }
 
     func eraseEverything() {
