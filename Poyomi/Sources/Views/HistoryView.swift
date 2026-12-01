@@ -16,7 +16,7 @@ struct HistoryView: View {
                     if !queue.isEmpty {
                         continueSection(queue)
                     }
-                    ForEach(days, id: \.day) { group in
+                    ForEach(days) { group in
                         daySection(group.day, items: group.items)
                     }
                 }

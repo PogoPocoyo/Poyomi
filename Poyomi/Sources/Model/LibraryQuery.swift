@@ -74,11 +74,17 @@ enum LibraryQuery {
             .map { $0 }
     }
 
+    struct HistoryDay: Identifiable, Hashable {
+        var id: Date { day }
+        let day: Date
+        let items: [HistoryItem]
+    }
+
     /// History grouped by calendar day, newest day first.
-    static func historyByDay(_ items: [HistoryItem], calendar: Calendar = .current) -> [(day: Date, items: [HistoryItem])] {
+    static func historyByDay(_ items: [HistoryItem], calendar: Calendar = .current) -> [HistoryDay] {
         var groups: [Date: [HistoryItem]] = [:]
         for item in items { groups[calendar.startOfDay(for: item.session.date), default: []].append(item) }
-        return groups.keys.sorted(by: >).map { (day: $0, items: groups[$0] ?? []) }
+        return groups.keys.sorted(by: >).map { HistoryDay(day: $0, items: groups[$0] ?? []) }
     }
 
     struct ContinueItem: Identifiable, Hashable {
