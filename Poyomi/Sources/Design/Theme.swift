@@ -26,6 +26,8 @@ enum Theme {
     }
 
     static let spring = Animation.spring(response: 0.48, dampingFraction: 0.82)
+    /// The plain, short fade used in place of entrance animations when motion is reduced.
+    static let fade = Animation.easeOut(duration: 0.2)
     static let bouncy = Animation.spring(response: 0.42, dampingFraction: 0.62)
 }
 
@@ -80,6 +82,11 @@ extension View {
         modifier(StaggeredAppear(index: index, step: delayStep))
     }
 
+    func motionScrollTransition<Effect: VisualEffect>(axis: Axis,
+                                                      _ effect: @escaping @Sendable (EmptyVisualEffect, ScrollTransitionPhase) -> Effect) -> some View {
+        modifier(MotionScrollTransition(axis: axis, effect: effect))
+    }
+
     func sectionTitle() -> some View {
         self.font(Theme.ui(13, .bold))
             .textCase(.uppercase)
@@ -117,19 +124,38 @@ extension View {
 struct StaggeredAppear: ViewModifier {
     let index: Int
     let step: Double
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var shown = false
 
     func body(content: Content) -> some View {
-        content
+        // With reduced motion the content only fades in, all at once.
+        let settled = shown || reduceMotion
+        return content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 22)
-            .scaleEffect(shown ? 1 : 0.96, anchor: .top)
+            .offset(y: settled ? 0 : 22)
+            .scaleEffect(settled ? 1 : 0.96, anchor: .top)
             .onAppear {
                 guard !shown else { return }
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.84).delay(Double(min(index, 12)) * step)) {
-                    shown = true
-                }
+                let animation = reduceMotion ? Theme.fade
+                    : Animation.spring(response: 0.55, dampingFraction: 0.84).delay(Double(min(index, 12)) * step)
+                withAnimation(animation) { shown = true }
             }
+    }
+}
+
+/// Scroll-driven effects (cover flow, tilting rows) that stay flat when motion is reduced. Same as
+/// `scrollTransition(.interactive, axis:)`, but the effect is always handed the resting `.identity` phase then.
+struct MotionScrollTransition<Effect: VisualEffect>: ViewModifier {
+    let axis: Axis
+    let effect: @Sendable (EmptyVisualEffect, ScrollTransitionPhase) -> Effect
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let reduced = reduceMotion
+        let effect = self.effect
+        return content.scrollTransition(.interactive, axis: axis) { visual, phase in
+            effect(visual, reduced ? .identity : phase)
+        }
     }
 }
 
@@ -186,9 +212,20 @@ private struct ZoomNamespaceKey: EnvironmentKey {
     static let defaultValue: Namespace.ID? = nil
 }
 
+private struct ReduceMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var zoomNamespace: Namespace.ID? {
         get { self[ZoomNamespaceKey.self] }
         set { self[ZoomNamespaceKey.self] = newValue }
+    }
+
+    /// Whether to skip decorative motion (3D tilts, dealt-in cards, confetti). Set once at the root from the app's
+    /// Reduce Motion setting and the system switch; read this instead of `accessibilityReduceMotion`.
+    var poyomiReduceMotion: Bool {
+        get { self[ReduceMotionKey.self] }
+        set { self[ReduceMotionKey.self] = newValue }
     }
 }

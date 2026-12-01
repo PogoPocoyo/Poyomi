@@ -17,6 +17,7 @@ struct SeriesDetailView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
     @Environment(AppRouter.self) private var router
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var manga: SourceManga?
     @State private var loading = true
     @State private var errorMessage: String?
@@ -260,8 +261,8 @@ struct SeriesDetailView: View {
             .frame(width: 180)
             .shadow(color: tint.opacity(0.5), radius: 36, y: 22)
             .shadow(color: .black.opacity(0.5), radius: 14, y: 12)
-            .rotation3DEffect(.degrees(heroIn ? 0 : 24), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
-            .scaleEffect(heroIn ? 1 : 0.88)
+            .rotation3DEffect(.degrees(heroIn || reduceMotion ? 0 : 24), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
+            .scaleEffect(heroIn || reduceMotion ? 1 : 0.88)
             .padding(.top, 16)
 
             VStack(spacing: 8) {

@@ -183,7 +183,7 @@ private struct CoverRow: View {
                         }
                     }
                     .dealIn(index, columns: 6)
-                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                    .motionScrollTransition(axis: .horizontal) { content, phase in
                         content
                             .rotation3DEffect(.degrees(phase.value * -18), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
                             .scaleEffect(1 - abs(phase.value) * 0.08)
@@ -216,7 +216,7 @@ private struct FeaturedCarousel: View {
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
                     .containerRelativeFrame(.horizontal) { width, _ in width - 40 }
-                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                    .motionScrollTransition(axis: .horizontal) { content, phase in
                         content
                             .rotation3DEffect(.degrees(phase.value * -22), axis: (x: 0, y: 1, z: 0),
                                               anchor: phase.value < 0 ? .trailing : .leading, perspective: 0.5)

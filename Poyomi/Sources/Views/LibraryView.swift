@@ -377,7 +377,7 @@ struct LibraryView: View {
                                     FlowCard(book: book, width: cardWidth, zoom: zoom)
                                 }
                                 .buttonStyle(PressableStyle(scale: 0.94))
-                                .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                .motionScrollTransition(axis: .horizontal) { content, phase in
                                     content
                                         .rotation3DEffect(.degrees(phase.value * -58), axis: (x: 0, y: 1, z: 0),
                                                           anchor: phase.value < 0 ? .trailing : .leading, perspective: 0.45)
@@ -534,7 +534,7 @@ struct LibraryView: View {
                 .contextMenu { contextActions(for: book) }
                 .dealIn(index, columns: columns, generation: dealGeneration)
                 .transition(.asymmetric(insertion: .identity, removal: .scale(scale: 0.5).combined(with: .opacity)))
-                .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                .motionScrollTransition(axis: .vertical) { content, phase in
                     content
                         .rotation3DEffect(.degrees(phase.value * 32), axis: (x: 1, y: 0, z: 0),
                                           anchor: phase.value > 0 ? .top : .bottom, perspective: 0.6)
@@ -556,7 +556,7 @@ struct LibraryView: View {
                 .contextMenu { contextActions(for: book) }
                 .dealIn(index, columns: 1, generation: dealGeneration)
                 .transition(.asymmetric(insertion: .identity, removal: .move(edge: .leading).combined(with: .opacity)))
-                .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                .motionScrollTransition(axis: .vertical) { content, phase in
                     content
                         .rotation3DEffect(.degrees(phase.value * 24), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
                         .opacity(phase.isIdentity ? 1 : 0.5)
@@ -646,10 +646,13 @@ struct LibraryView: View {
 
 /// Book tiles lift and tilt toward you while pressed.
 struct LiftStyle: ButtonStyle {
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.93 : 1)
-            .rotation3DEffect(.degrees(configuration.isPressed ? 8 : 0), axis: (x: 1, y: -0.4, z: 0), perspective: 0.5)
+            // Reduced motion keeps the press scale but drops the tilt.
+            .rotation3DEffect(.degrees(configuration.isPressed && !reduceMotion ? 8 : 0), axis: (x: 1, y: -0.4, z: 0), perspective: 0.5)
             .brightness(configuration.isPressed ? 0.04 : 0)
             .animation(.spring(response: 0.3, dampingFraction: 0.55), value: configuration.isPressed)
     }

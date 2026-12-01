@@ -5,6 +5,7 @@ import SwiftUI
 /// Slowly drifting, blurred colour fields behind every screen.
 struct AmbientBackground: View {
     var tint: Color = Theme.amber
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var drift = false
 
     var body: some View {
@@ -35,6 +36,8 @@ struct AmbientBackground: View {
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 1.4), value: tint)
         .onAppear {
+            // Endless drifting is decorative; it stays put when motion is reduced.
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { drift = true }
         }
     }
@@ -335,6 +338,7 @@ struct ConfettiBurst: View {
         let fall: CGFloat
     }
 
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var particles: [Particle] = []
     @State private var fired = false
 
@@ -353,6 +357,8 @@ struct ConfettiBurst: View {
         }
         .allowsHitTesting(false)
         .onChange(of: trigger) { _, _ in
+            // No confetti when motion is reduced.
+            guard !reduceMotion else { return }
             let palette = [Theme.amber, Theme.ember, Theme.sage, Theme.mist, Theme.paper]
             particles = (0..<46).map { _ in
                 Particle(angle: Double.random(in: 0...(2 * .pi)),
@@ -373,6 +379,7 @@ struct ConfettiBurst: View {
 // MARK: - Empty state
 
 struct FloatingCoverStack: View {
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var float = false
 
     private let samples: [(String, String, Double)] = [
@@ -396,6 +403,7 @@ struct FloatingCoverStack: View {
         }
         .frame(height: 210)
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true)) { float = true }
         }
     }

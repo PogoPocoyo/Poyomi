@@ -11,10 +11,14 @@ struct SettingsView: View {
     // Same keys as LibraryView, so a change here shows up there and back.
     @AppStorage("libraryGrid") private var gridLayout = true
     @AppStorage("librarySort") private var librarySort: LibrarySort = .recent
+    @AppStorage(AppSettings.imageCacheLimitKey) private var cacheLimit: ImageCacheLimit = ImageCacheLimit.default
+    @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     /// Global reader defaults; each change is written back straight away.
     @State private var reader = ReaderSettings.load()
     @State private var confirmResetOverrides = false
     @State private var cacheBytes: Int64?
+    @State private var clearingCache = false
     @State private var showStorage = false
     @State private var showSourceManager = false
     @State private var showImporter = false
@@ -36,16 +40,18 @@ struct SettingsView: View {
                     .staggered(0)
                 librarySection
                     .staggered(1)
-                updatesSection
+                appearanceSection
                     .staggered(2)
-                storageSection
+                updatesSection
                     .staggered(3)
-                sourcesSection
+                storageSection
                     .staggered(4)
-                dataSection
+                sourcesSection
                     .staggered(5)
-                aboutSection
+                dataSection
                     .staggered(6)
+                aboutSection
+                    .staggered(7)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 60)
@@ -57,6 +63,14 @@ struct SettingsView: View {
         // The reader may have changed the defaults since this screen was last shown.
         .onAppear { reader = ReaderSettings.load() }
         .task { await measureCache() }
+        .onChange(of: cacheLimit) { old, new in
+            // Only a lower limit can leave the cache over it; trim now rather than at the next launch.
+            guard let newBytes = new.bytes, newBytes < (old.bytes ?? .max) else { return }
+            Task {
+                await SourceImageCache.trimToLimit()
+                await measureCache()
+            }
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
             handleImport(result)
         }
@@ -247,6 +261,29 @@ struct SettingsView: View {
         .buttonRepeatBehavior(.enabled)
     }
 
+    // MARK: Appearance
+
+    private var appearanceSection: some View {
+        section("Appearance", footer: "Reducing motion turns off 3D tilts, dealt-in cards, drifting backgrounds and confetti.") {
+            row("wand.and.stars", "Reduce motion", subtitle: reduceMotionSubtitle) {
+                Menu {
+                    Picker("Reduce motion", selection: $reduceMotion) {
+                        ForEach(ReduceMotionSetting.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                } label: {
+                    menuLabel(reduceMotion.title)
+                }
+            }
+        }
+    }
+
+    private var reduceMotionSubtitle: String? {
+        guard reduceMotion == .system else { return nil }
+        return systemReduceMotion ? "On in iOS Settings" : "Off in iOS Settings"
+    }
+
     // MARK: Updates
 
     private var updatesSection: some View {
@@ -291,10 +328,62 @@ struct SettingsView: View {
         section("Downloads & storage") {
             buttonRow("internaldrive", "Storage", subtitle: storageSummary) { showStorage = true }
             divider
+            toggleRow("wifi", "Download only on Wi-Fi", subtitle: wifiSubtitle,
+                      subtitleTint: waitingForWifi ? Theme.amber : Theme.tertiaryText,
+                      isOn: Binding(get: { downloads.wifiOnly }, set: { downloads.setWifiOnly($0) }))
+            divider
             toggleRow("trash.circle", "Delete chapters after reading",
                       subtitle: "Removes a downloaded chapter once you reach its last page",
                       isOn: readerBinding(\.deleteAfterReading))
+            divider
+            row("photo.on.rectangle", "Image cache limit", subtitle: "Images viewed longest ago are removed first") {
+                Menu {
+                    Picker("Image cache limit", selection: $cacheLimit) {
+                        ForEach(ImageCacheLimit.allCases) { limit in
+                            Text(limit.title).tag(limit)
+                        }
+                    }
+                } label: {
+                    menuLabel(cacheLimit.title)
+                }
+            }
+            divider
+            // Storage has the same action, but it's a sheet away; this sits next to the limit it relates to.
+            Button {
+                Task { await clearCache() }
+            } label: {
+                row("xmark.bin", "Clear image cache", subtitle: "Pages and covers kept from online reading") {
+                    if clearingCache || cacheBytes == nil {
+                        ProgressView().tint(Theme.secondaryText)
+                    } else if let cacheBytes {
+                        Text(Format.bytes(cacheBytes))
+                            .font(Theme.ui(13, .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                }
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .disabled(clearingCache || cacheBytes == 0)
+            .opacity(cacheBytes == 0 ? 0.45 : 1)
         }
+    }
+
+    /// Paused only because of the Wi-Fi rule, with chapters waiting.
+    private var waitingForWifi: Bool { downloads.isWaitingForWifi && downloads.pendingCount > 0 }
+
+    private var wifiSubtitle: String {
+        guard waitingForWifi else { return "Downloads pause on mobile data" }
+        let count = downloads.pendingCount
+        return "Waiting for Wi-Fi · \(count) \(count == 1 ? "chapter" : "chapters")"
+    }
+
+    private func clearCache() async {
+        clearingCache = true
+        await Task.detached(priority: .userInitiated) { SourceImageCache.clear() }.value
+        clearingCache = false
+        Haptics.success()
+        await measureCache()
     }
 
     private var storageSummary: String {
@@ -469,9 +558,10 @@ struct SettingsView: View {
         .opacity(enabled ? 1 : 0.45)
     }
 
-    private func toggleRow(_ symbol: String, _ title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
+    private func toggleRow(_ symbol: String, _ title: String, subtitle: String? = nil, subtitleTint: Color = Theme.tertiaryText,
+                           isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
-            SettingsRowLabel(symbol: symbol, title: title, subtitle: subtitle)
+            SettingsRowLabel(symbol: symbol, title: title, subtitle: subtitle, subtitleTint: subtitleTint)
         }
         .tint(Theme.amber)
         .padding(.vertical, 8)

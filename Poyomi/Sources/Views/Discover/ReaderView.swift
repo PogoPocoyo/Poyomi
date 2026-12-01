@@ -226,6 +226,8 @@ struct ReaderView: View {
             model.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
             purgeFinishedDownloads(keeping: nil)
+            // A reading session is what fills the image cache.
+            SourceImageCache.scheduleTrim()
         }
         .onChange(of: page) { _, newValue in pageChanged(newValue) }
         .onChange(of: chromeVisible) { _, visible in

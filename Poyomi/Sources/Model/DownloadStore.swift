@@ -231,6 +231,10 @@ final class DownloadStore {
     private(set) var manifests: [ChapterID: DownloadedChapter] = [:]
     /// No network: the queue waits and resumes when the connection is back.
     private(set) var isOffline = false
+    /// Online, but only over mobile data (or a metered hotspot) while downloads are set to Wi-Fi only.
+    private(set) var isWaitingForWifi = false
+    /// Mirrors `AppSettings.downloadsWifiOnly`; change it with `setWifiOnly(_:)` so the queue reacts.
+    private(set) var wifiOnly = AppSettings.downloadsWifiOnly
 
     let root: URL
     @ObservationIgnored private let queueURL: URL
@@ -247,6 +251,11 @@ final class DownloadStore {
     @ObservationIgnored private var suspended = false
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private let monitor = NWPathMonitor()
+    /// The latest network path. Until the first update arrives, assume a connection that isn't Wi-Fi, so a
+    /// Wi-Fi-only queue doesn't start a chapter on mobile data at launch.
+    @ObservationIgnored private var pathSatisfied = true
+    @ObservationIgnored private var pathWifiLike = false
+    @ObservationIgnored private var pathExpensive = false
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
 
     private static let concurrentPages = 3
@@ -285,11 +294,17 @@ final class DownloadStore {
         for id in manifests.keys { states[id] = .downloaded }
         restoreQueue()
 
+        isWaitingForWifi = !Self.canDownload(satisfied: pathSatisfied, wifiLike: pathWifiLike,
+                                             expensive: pathExpensive, wifiOnly: wifiOnly)
         // Path updates and the notification are delivered on the main queue.
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let offline = path.status != .satisfied
-            MainActor.assumeIsolated { self.setOffline(offline) }
+            let satisfied = path.status == .satisfied
+            let wifiLike = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            // A phone's hotspot reaches us over Wi-Fi but is metered, and Low Data Mode asks apps to hold back:
+            // neither counts as Wi-Fi.
+            let expensive = path.isExpensive || path.isConstrained
+            MainActor.assumeIsolated { self.networkChanged(satisfied: satisfied, wifiLike: wifiLike, expensive: expensive) }
         }
         monitor.start(queue: .main)
         activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
@@ -544,15 +559,43 @@ final class DownloadStore {
 
     // MARK: Worker
 
-    private var canRun: Bool { !isOffline && !suspended }
+    private var canRun: Bool { !isOffline && !isWaitingForWifi && !suspended }
 
-    private func setOffline(_ offline: Bool) {
-        guard offline != isOffline else { return }
-        isOffline = offline
-        if offline {
-            interruptActive()
-        } else {
+    /// Whether the queue may fetch over the current connection. Pure so the rules can be tested.
+    /// `wifiLike` is Wi-Fi or wired; `expensive` covers metered and Low Data Mode connections.
+    nonisolated static func canDownload(satisfied: Bool, wifiLike: Bool, expensive: Bool, wifiOnly: Bool) -> Bool {
+        guard satisfied else { return false }
+        guard wifiOnly else { return true }
+        return wifiLike && !expensive
+    }
+
+    /// Turns the Wi-Fi-only rule on or off. Turning it off resumes a waiting queue straight away.
+    func setWifiOnly(_ enabled: Bool) {
+        guard enabled != wifiOnly else { return }
+        wifiOnly = enabled
+        AppSettings.downloadsWifiOnly = enabled
+        applyNetworkRules()
+    }
+
+    private func networkChanged(satisfied: Bool, wifiLike: Bool, expensive: Bool) {
+        pathSatisfied = satisfied
+        pathWifiLike = wifiLike
+        pathExpensive = expensive
+        applyNetworkRules()
+    }
+
+    /// Pauses (re-queuing the chapter in flight) or resumes the queue for the current connection and setting.
+    private func applyNetworkRules() {
+        let wasRunnable = canRun
+        let offline = !pathSatisfied
+        let waiting = !offline && !Self.canDownload(satisfied: pathSatisfied, wifiLike: pathWifiLike,
+                                                    expensive: pathExpensive, wifiOnly: wifiOnly)
+        if offline != isOffline { isOffline = offline }
+        if waiting != isWaitingForWifi { isWaitingForWifi = waiting }
+        if canRun {
             startIfNeeded()
+        } else if wasRunnable {
+            interruptActive()
         }
     }
 

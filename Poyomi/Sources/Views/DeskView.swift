@@ -111,7 +111,7 @@ struct DeskView: View {
                                     .padding(.horizontal, 10)
                             }
                             .buttonStyle(PressableStyle(scale: 0.96))
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            .motionScrollTransition(axis: .horizontal) { content, phase in
                                 content
                                     .rotation3DEffect(.degrees(phase.value * -38), axis: (x: 0, y: 1, z: 0), anchor: phase.value < 0 ? .trailing : .leading, perspective: 0.55)
                                     .scaleEffect(1 - abs(phase.value) * 0.16)
@@ -290,7 +290,7 @@ struct DeskView: View {
                             }
                             .buttonStyle(PressableStyle(scale: 0.9))
                         }
-                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                        .motionScrollTransition(axis: .horizontal) { content, phase in
                             content.scaleEffect(phase.isIdentity ? 1 : 0.9).opacity(phase.isIdentity ? 1 : 0.6)
                         }
                     }

@@ -490,7 +490,13 @@ enum SourceImageCache {
 
     static func fileURL(for key: String) -> URL { directory.appendingPathComponent(SourceHash.hex(key)) }
 
-    static func data(for key: String) -> Data? { try? Data(contentsOf: fileURL(for: key)) }
+    static func data(for key: String) -> Data? {
+        let url = fileURL(for: key)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        // Marks the file as recently used for `trim`, which can't rely on access dates (often not updated).
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data
+    }
 
     static func store(_ data: Data, for key: String) {
         try? data.write(to: fileURL(for: key), options: .atomic)
@@ -512,6 +518,76 @@ enum SourceImageCache {
     static var diskUsage: Int64 {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
+    // MARK: Size limit
+
+    /// A cached image file as seen by `trim`: its name in the cache folder, size and when it was last used.
+    struct CachedFile: Equatable {
+        var name: String
+        var size: Int64
+        var lastUsed: Date
+    }
+
+    /// Files to delete so the cache fits `limit`: nothing while the total is within it, otherwise the least recently
+    /// used first (larger first on equal dates, then by name, so the choice is stable) until the rest is at most 80%
+    /// of the limit. A nil limit keeps everything.
+    static func filesToEvict(_ files: [CachedFile], limit: Int64?) -> [CachedFile] {
+        guard let limit, limit > 0 else { return [] }
+        var remaining = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
+        guard remaining > limit else { return [] }
+        // Down to 80% of the limit, so the cache isn't trimmed again after every few images.
+        let target = limit - limit / 5
+        let ordered = files.sorted { lhs, rhs in
+            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed < rhs.lastUsed }
+            if lhs.size != rhs.size { return lhs.size > rhs.size }
+            return lhs.name < rhs.name
+        }
+        var evicted: [CachedFile] = []
+        for file in ordered {
+            guard remaining > target else { break }
+            evicted.append(file)
+            remaining -= max(0, file.size)
+        }
+        return evicted
+    }
+
+    /// Trims run one at a time, off the main thread.
+    private static let trimQueue = DispatchQueue(label: "Poyomi.SourceImageCache.trim", qos: .utility)
+
+    /// Removes the least recently used images while the cache is over `limit`. Blocking file I/O: never call it
+    /// on the main thread; use `scheduleTrim` or `trimToLimit`. Only touches this cache's folder, never downloads.
+    static func trim(limit: Int64?) {
+        guard limit != nil else { return }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey, .isRegularFileKey]
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
+        let files: [CachedFile] = urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
+            // Hits bump the modification date, so the later of the two is the last use even where access dates lag.
+            let lastUsed = max(values.contentAccessDate ?? Date.distantPast, values.contentModificationDate ?? Date.distantPast)
+            return CachedFile(name: url.lastPathComponent, size: Int64(values.fileSize ?? 0), lastUsed: lastUsed)
+        }
+        for file in filesToEvict(files, limit: limit) {
+            try? fm.removeItem(at: directory.appendingPathComponent(file.name))
+        }
+    }
+
+    /// Trims to the limit chosen in Settings, in the background, after `delay` seconds.
+    static func scheduleTrim(after delay: TimeInterval = 0) {
+        trimQueue.asyncAfter(deadline: .now() + delay) {
+            SourceImageCache.trim(limit: AppSettings.imageCacheLimit.bytes)
+        }
+    }
+
+    /// Trims to the limit chosen in Settings and waits for it, e.g. before measuring the cache again.
+    static func trimToLimit() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            trimQueue.async {
+                SourceImageCache.trim(limit: AppSettings.imageCacheLimit.bytes)
+                continuation.resume()
+            }
+        }
     }
 
     /// Decodes an image at display size so tall webtoon strips don't exhaust memory.

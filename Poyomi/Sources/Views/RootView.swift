@@ -37,6 +37,8 @@ struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(SourceManager.self) private var sources
     @Environment(AppRouter.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
     @State private var tab: AppTab = .library
     @State private var path: [Route] = []
     @State private var showAdd = false
@@ -112,6 +114,8 @@ struct RootView: View {
             consume(router.pending)
         }
         .onChange(of: router.pending) { _, request in consume(request) }
+        // Outermost, so every screen, sheet and cover below sees the same answer.
+        .environment(\.poyomiReduceMotion, reduceMotion.isReduced(system: systemReduceMotion))
     }
 
     private func consume(_ request: RouteRequest?) {

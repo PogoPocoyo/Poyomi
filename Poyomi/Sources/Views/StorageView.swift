@@ -21,12 +21,12 @@ struct StorageView: View {
                         HStack(spacing: 12) {
                             if downloads.isOffline {
                                 Image(systemName: "wifi.slash").foregroundStyle(Theme.amber)
+                            } else if downloads.isWaitingForWifi {
+                                Image(systemName: "wifi").foregroundStyle(Theme.amber)
                             } else {
                                 ProgressView().tint(Theme.amber)
                             }
-                            Text(downloads.isOffline
-                                 ? "\(downloads.pendingCount) waiting for a connection"
-                                 : "Downloading \(downloads.pendingCount) \(downloads.pendingCount == 1 ? "chapter" : "chapters")")
+                            Text(pendingStatus)
                                 .font(Theme.ui(14, .medium))
                                 .foregroundStyle(Theme.secondaryText)
                                 .contentTransition(.numericText())
@@ -133,6 +133,13 @@ struct StorageView: View {
             }
         }
         .presentationCornerRadius(36)
+    }
+
+    private var pendingStatus: String {
+        let count = downloads.pendingCount
+        if downloads.isOffline { return "\(count) waiting for a connection" }
+        if downloads.isWaitingForWifi { return "\(count) waiting for Wi-Fi" }
+        return "Downloading \(count) \(count == 1 ? "chapter" : "chapters")"
     }
 
     private var summary: some View {

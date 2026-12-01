@@ -7,6 +7,7 @@ struct BookDetailView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var tilt: CGSize = .zero
     @State private var summaryExpanded = false
     @State private var showLog = false
@@ -190,10 +191,12 @@ struct BookDetailView: View {
             .rotation3DEffect(.degrees(Double(-tilt.height) / 4.5), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
             .shadow(color: book.tint.opacity(0.55), radius: 40, x: -tilt.width * 0.4, y: 24 - tilt.height * 0.3)
             .shadow(color: .black.opacity(0.5), radius: 16, x: -tilt.width * 0.2, y: 14)
-            .scaleEffect(heroAppeared ? 1 : 0.92)
+            .scaleEffect(heroAppeared || reduceMotion ? 1 : 0.92)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        // The cover stays flat when motion is reduced.
+                        guard !reduceMotion else { return }
                         withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.75)) {
                             tilt = CGSize(width: max(-70, min(70, value.translation.width)),
                                           height: max(-70, min(70, value.translation.height)))

@@ -8,6 +8,7 @@ struct ReadingSessionView: View {
 
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var accumulated: TimeInterval = 0
     @State private var runningSince: Date? = Date()
     @State private var breathe = false
@@ -149,7 +150,10 @@ struct ReadingSessionView: View {
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            withAnimation(.easeInOut(duration: 3.6).repeatForever(autoreverses: true)) { breathe = true }
+            // The breathing glow loops forever, so it's left still when motion is reduced.
+            if !reduceMotion {
+                withAnimation(.easeInOut(duration: 3.6).repeatForever(autoreverses: true)) { breathe = true }
+            }
         }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .confirmationDialog("End without saving?", isPresented: $confirmDiscard, titleVisibility: .visible) {

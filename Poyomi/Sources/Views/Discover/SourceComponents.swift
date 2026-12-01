@@ -138,19 +138,22 @@ private struct SourceWebView: UIViewRepresentable {
 }
 
 /// 3D flip-and-rise entrance, re-run whenever `generation` changes. Delays ripple diagonally across the grid.
+/// With reduced motion it's a plain, simultaneous fade.
 struct DealIn: ViewModifier {
     let index: Int
     var columns: Int = 3
     var generation: Int = 0
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var shown = false
 
     func body(content: Content) -> some View {
-        content
-            .rotation3DEffect(.degrees(shown ? 0 : -78), axis: (x: 0.25, y: 1, z: 0), anchor: .leading, perspective: 0.55)
-            .scaleEffect(shown ? 1 : 0.72, anchor: .bottom)
-            .offset(y: shown ? 0 : 46)
+        let settled = shown || reduceMotion
+        return content
+            .rotation3DEffect(.degrees(settled ? 0 : -78), axis: (x: 0.25, y: 1, z: 0), anchor: .leading, perspective: 0.55)
+            .scaleEffect(settled ? 1 : 0.72, anchor: .bottom)
+            .offset(y: settled ? 0 : 46)
             .opacity(shown ? 1 : 0)
-            .blur(radius: shown ? 0 : 8)
+            .blur(radius: settled ? 0 : 8)
             .onAppear { reveal() }
             .onChange(of: generation) { _, _ in
                 withAnimation(.easeIn(duration: 0.14)) { shown = false }
@@ -159,6 +162,10 @@ struct DealIn: ViewModifier {
     }
 
     private func reveal() {
+        guard !reduceMotion else {
+            withAnimation(Theme.fade) { shown = true }
+            return
+        }
         let columns = max(1, columns)
         let wave = index < 18 ? Double(index / columns + index % columns) * 0.055 : 0
         withAnimation(.spring(response: 0.62, dampingFraction: 0.72).delay(wave)) { shown = true }

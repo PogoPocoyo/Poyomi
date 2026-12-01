@@ -26,6 +26,8 @@ struct PoyomiApp: App {
         _router = State(initialValue: appRouter)
         NotificationCenterDelegate.install(router: appRouter)
         BackgroundRefresh.register(checker: updateChecker)
+        // Deferred so launch isn't competing with a walk over the image cache.
+        SourceImageCache.scheduleTrim(after: 8)
     }
 
     var body: some Scene {
