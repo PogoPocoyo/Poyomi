@@ -35,10 +35,18 @@ struct AmbientBackground: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 1.4), value: tint)
-        .onAppear {
-            // Endless drifting is decorative; it stays put when motion is reduced.
-            guard !reduceMotion else { return }
+        .onAppear { setDrifting(!reduceMotion) }
+        // Settings can flip this while the background is on screen, so settle or start drifting right away.
+        .onChange(of: reduceMotion) { _, reduced in setDrifting(!reduced) }
+    }
+
+    /// Endless drifting is decorative; it stays put when motion is reduced.
+    private func setDrifting(_ on: Bool) {
+        if on {
             withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { drift = true }
+        } else if drift {
+            // A plain animation replaces the repeating one, which stops it.
+            withAnimation(Theme.fade) { drift = false }
         }
     }
 }
@@ -402,9 +410,15 @@ struct FloatingCoverStack: View {
             }
         }
         .frame(height: 210)
-        .onAppear {
-            guard !reduceMotion else { return }
+        .onAppear { setFloating(!reduceMotion) }
+        .onChange(of: reduceMotion) { _, reduced in setFloating(!reduced) }
+    }
+
+    private func setFloating(_ on: Bool) {
+        if on {
             withAnimation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true)) { float = true }
+        } else if float {
+            withAnimation(Theme.fade) { float = false }
         }
     }
 
