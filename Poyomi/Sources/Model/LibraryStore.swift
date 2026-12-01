@@ -323,7 +323,8 @@ final class LibraryStore {
             guard var series = book.series, !series.readChapters.contains(chapter.key) else { return }
             series.readChapters.append(chapter.key)
             book.series = series
-            book.sessions.append(ReadingSession(date: Date(), startPage: 0, endPage: max(1, pages), duration: duration))
+            book.sessions.append(ReadingSession(date: Date(), startPage: 0, endPage: max(1, pages), duration: duration,
+                                                chapterKey: chapter.key, chapterTitle: chapter.displayTitle))
             if book.status != .reading && book.status != .finished {
                 book.status = .reading
                 book.dateStarted = book.dateStarted ?? Date()

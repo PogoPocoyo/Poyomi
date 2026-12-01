@@ -42,7 +42,7 @@ shot 11-series-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.
 shot 12-reader-mangadex 45 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiListingIndex 1 -PoyomiOpenFirstSeries -PoyomiOpenReader
 shot 13-see-all-mangadex 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiOpenSeeAll
 shot 14-see-all-comix 40 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource en.comix -PoyomiOpenSeeAll
-# New-chapter updates feed (demo library has no series, so this shows the feed's header, notification toggle and empty state).
+# New-chapter updates feed (demo series point at no real source, so this shows the feed's header, notification toggle and empty state).
 shot 15-updates 5 -PoyomiDemo -PoyomiOpenUpdates
 # Global search across the sources installed above (MangaDex selected, so its row comes first); sources answer one by one.
 shot 16-global-search 60 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiGlobalSearch "one piece"
@@ -50,6 +50,8 @@ shot 16-global-search 60 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource mu
 shot 17-settings 5 -PoyomiDemo -PoyomiOpenSettings
 # The tab bar's search sheet searching every installed source (MangaDex installed above); one row per title.
 shot 18-search-sheet 60 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet "frieren"
+# Reading history: the continue queue and finished chapters by day (demo series).
+shot 19-history 5 -PoyomiDemo -PoyomiOpenHistory
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
 if [ -n "${RECORD_VIDEO:-}" ]; then

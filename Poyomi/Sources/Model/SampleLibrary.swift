@@ -118,6 +118,13 @@ enum SampleLibrary {
             case .wantToRead:
                 book.dateAdded = daysAgo(3 + index * 4)
             }
+            // Each session finished the next chapter, so the history shows real chapter names.
+            book.sessions = zip(book.sessions, chapters).map { session, chapter in
+                var annotated = session
+                annotated.chapterKey = chapter.key
+                annotated.chapterTitle = chapter.displayTitle
+                return annotated
+            }
             books.append(book)
         }
         return (books, shelves)

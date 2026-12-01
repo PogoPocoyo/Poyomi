@@ -4,13 +4,16 @@ import UIKit
 enum LibraryFilter: Hashable {
     case all
     case status(ReadingStatus)
-    case comics
+    /// Series with chapters not read yet.
+    case unread
+    /// Series with downloaded chapters.
+    case downloaded
     case favorites
     case shelf(UUID)
 }
 
 enum LibrarySort: String, CaseIterable, Identifiable {
-    case recent, title, author, rating, progress, unread
+    case recent, title, author, rating, progress, unread, lastRead, latestChapter
     var id: String { rawValue }
 
     var title: String {
@@ -21,6 +24,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .rating: "Rating"
         case .progress: "Progress"
         case .unread: "Unread Chapters"
+        case .lastRead: "Last Read"
+        case .latestChapter: "Latest Chapter"
         }
     }
 
@@ -32,6 +37,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .rating: "star"
         case .progress: "chart.line.uptrend.xyaxis"
         case .unread: "bell.badge"
+        case .lastRead: "book.pages"
+        case .latestChapter: "sparkles"
         }
     }
 }
@@ -42,6 +49,7 @@ struct LibraryView: View {
 
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
+    @Environment(SourceManager.self) private var sources
     @Environment(\.zoomNamespace) private var zoom
     @State private var filter: LibraryFilter = .all
     @AppStorage(AppSettings.librarySortKey) private var sort: LibrarySort = .recent
@@ -56,6 +64,10 @@ struct LibraryView: View {
     @State private var confettiTrigger = 0
     @State private var dealGeneration = 0
     @State private var flowFocus: UUID?
+    /// Multi-select: tiles toggle selection instead of opening, and a bar of bulk actions shows.
+    @State private var selecting = false
+    @State private var selection: Set<UUID> = []
+    @State private var confirmBulkRemove = false
     @Namespace private var lens
 
     private var columns: Int { max(3, Int((UIScreen.main.bounds.width - 40) / 118)) }
@@ -100,6 +112,22 @@ struct LibraryView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) { ConfettiBurst(trigger: confettiTrigger).padding(.top, 300) }
+        .overlay(alignment: .bottom) {
+            if selecting {
+                selectionBar
+                    .padding(.horizontal, 16)
+                    // Sits above the floating tab bar.
+                    .padding(.bottom, 96)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(Theme.spring, value: selecting)
+        .confirmationDialog("Remove \(selection.count) series?", isPresented: $confirmBulkRemove, titleVisibility: .visible) {
+            Button("Remove and Delete Downloads", role: .destructive) { removeSelected(deletingDownloads: true) }
+            Button("Remove, Keep Downloads", role: .destructive) { removeSelected(deletingDownloads: false) }
+        } message: {
+            Text("Their reading history is deleted too.")
+        }
         .task {
             // Demo/CI: cycle through filters so the re-deal animation can be recorded.
             guard LaunchOptions.arguments.contains("-PoyomiCycleFilters") else { return }
@@ -159,33 +187,14 @@ struct LibraryView: View {
 
     private var continueBooks: [Book] { Array(library.reading.prefix(10)) }
 
+    /// Series with at least one downloaded chapter.
+    private var downloadedIDs: Set<UUID> {
+        Set(library.books.filter { downloads.usage(for: $0).chapters > 0 }.map(\.id))
+    }
+
     private var filtered: [Book] {
-        var result = library.books
-        switch filter {
-        case .all: break
-        case .status(let status): result = result.filter { $0.status == status }
-        case .comics: result = result.filter(\.isSeries)
-        case .favorites: result = result.filter(\.isFavorite)
-        case .shelf(let id): result = result.filter { $0.shelfIDs.contains(id) }
-        }
-        let trimmed = query.trimmingCharacters(in: .whitespaces).lowercased()
-        if !trimmed.isEmpty {
-            result = result.filter { book in
-                book.title.lowercased().contains(trimmed)
-                    || book.authors.contains { $0.lowercased().contains(trimmed) }
-                    || book.subjects.contains { $0.lowercased().contains(trimmed) }
-                    || (book.series?.sourceName.lowercased().contains(trimmed) ?? false)
-            }
-        }
-        switch sort {
-        case .recent: result.sort { $0.lastActivity > $1.lastActivity }
-        case .title: result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        case .author: result.sort { $0.authorLine.localizedCaseInsensitiveCompare($1.authorLine) == .orderedAscending }
-        case .rating: result.sort { ($0.rating, $0.lastActivity) > ($1.rating, $1.lastActivity) }
-        case .progress: result.sort { $0.progress > $1.progress }
-        case .unread: result.sort { ($0.series?.unreadCount ?? 0, $0.lastActivity) > ($1.series?.unreadCount ?? 0, $1.lastActivity) }
-        }
-        return result
+        LibraryQuery.apply(library.books, filter: filter, query: query, sort: sort,
+                           downloaded: filter == .downloaded ? downloadedIDs : [], updates: library.updates)
     }
 
     private var greeting: String {
@@ -316,6 +325,8 @@ struct LibraryView: View {
             }
             Section {
                 Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus.rectangle.on.rectangle") }
+                Button { startSelecting() } label: { Label("Select…", systemImage: "checkmark.circle") }
+                    .disabled(library.books.isEmpty)
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
@@ -330,7 +341,7 @@ struct LibraryView: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.tertiaryText)
-            TextField("Title, author, subject or ISBN", text: $query)
+            TextField("Title, author, genre or source", text: $query)
                 .font(Theme.ui(16))
                 .focused($searchFocused)
                 .submitLabel(.search)
@@ -443,9 +454,13 @@ struct LibraryView: View {
                             lensItem(.status(status), title: status.title, symbol: status.symbol, count: count, tint: status.color)
                         }
                     }
-                    if library.books.contains(where: \.isSeries) {
-                        lensItem(.comics, title: "Comics", symbol: "square.stack.3d.up.fill",
-                                 count: library.books.filter(\.isSeries).count, tint: Theme.ember)
+                    let unread = library.books.filter { ($0.series?.unreadCount ?? 0) > 0 }.count
+                    if unread > 0 {
+                        lensItem(.unread, title: "New Chapters", symbol: "bell.badge.fill", count: unread, tint: Theme.ember)
+                    }
+                    let downloadedCount = downloadedIDs.count
+                    if downloadedCount > 0 {
+                        lensItem(.downloaded, title: "Downloaded", symbol: "arrow.down.circle.fill", count: downloadedCount, tint: Theme.sage)
                     }
                     if library.books.contains(where: \.isFavorite) {
                         lensItem(.favorites, title: "Favorites", symbol: "heart.fill",
@@ -527,8 +542,17 @@ struct LibraryView: View {
     private var grid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns), spacing: 26) {
             ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
-                NavigationLink(value: Route.book(book.id)) {
-                    BookTile(book: book, zoom: zoom)
+                Group {
+                    if selecting {
+                        Button { toggleSelection(book.id) } label: {
+                            BookTile(book: book, zoom: zoom)
+                                .overlay(alignment: .topTrailing) { selectionMark(book.id).padding(6) }
+                        }
+                    } else {
+                        NavigationLink(value: Route.book(book.id)) {
+                            BookTile(book: book, zoom: zoom)
+                        }
+                    }
                 }
                 .buttonStyle(LiftStyle())
                 .contextMenu { contextActions(for: book) }
@@ -549,8 +573,19 @@ struct LibraryView: View {
     private var list: some View {
         LazyVStack(spacing: 12) {
             ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
-                NavigationLink(value: Route.book(book.id)) {
-                    BookRow(book: book, zoom: zoom)
+                Group {
+                    if selecting {
+                        Button { toggleSelection(book.id) } label: {
+                            HStack(spacing: 10) {
+                                selectionMark(book.id)
+                                BookRow(book: book, zoom: zoom)
+                            }
+                        }
+                    } else {
+                        NavigationLink(value: Route.book(book.id)) {
+                            BookRow(book: book, zoom: zoom)
+                        }
+                    }
                 }
                 .buttonStyle(PressableStyle(scale: 0.97))
                 .contextMenu { contextActions(for: book) }
@@ -594,6 +629,126 @@ struct LibraryView: View {
             } label: { Label("Shelves", systemImage: "rectangle.stack") }
         }
         Button(role: .destructive) { bookToDelete = book } label: { Label("Remove", systemImage: "trash") }
+    }
+
+    // MARK: Multi-select
+
+    private func startSelecting() {
+        Haptics.tap()
+        selection = []
+        selecting = true
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        Haptics.select()
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+    }
+
+    private func selectionMark(_ id: UUID) -> some View {
+        let selected = selection.contains(id)
+        return Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(selected ? Theme.amber : Theme.paper.opacity(0.85))
+            .background(Circle().fill(Theme.ink.opacity(selected ? 0.9 : 0.45)).padding(2))
+            .accessibilityLabel(selected ? "Selected" : "Not selected")
+    }
+
+    private var selectedBooks: [Book] { library.books.filter { selection.contains($0.id) } }
+
+    private var selectionBar: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text(selection.isEmpty ? "Select series" : "\(selection.count) selected")
+                    .font(Theme.ui(15, .bold))
+                    .foregroundStyle(Theme.paper)
+                    .contentTransition(.numericText())
+                Spacer()
+                Button(selection.count == filtered.count ? "Select None" : "Select All") {
+                    Haptics.select()
+                    selection = selection.count == filtered.count ? [] : Set(filtered.map(\.id))
+                }
+                .font(Theme.ui(14, .semibold))
+                .foregroundStyle(Theme.amber)
+                Button("Done") {
+                    Haptics.tap()
+                    selecting = false
+                    selection = []
+                }
+                .font(Theme.ui(14, .bold))
+                .foregroundStyle(Theme.paper)
+                .padding(.leading, 10)
+            }
+            HStack(spacing: 8) {
+                bulkButton("Read", symbol: "checkmark.circle") { markSelected(read: true) }
+                bulkButton("Unread", symbol: "circle") { markSelected(read: false) }
+                Menu {
+                    ForEach(library.shelves) { shelf in
+                        Button { addSelected(to: shelf) } label: { Label(shelf.name, systemImage: shelf.symbol) }
+                    }
+                    Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus") }
+                } label: {
+                    bulkLabel("Shelf", symbol: "rectangle.stack")
+                }
+                .disabled(selection.isEmpty)
+                bulkButton("Download", symbol: "arrow.down.circle") { downloadSelected() }
+                bulkButton("Remove", symbol: "trash", destructive: true) { confirmBulkRemove = true }
+            }
+            .opacity(selection.isEmpty ? 0.45 : 1)
+        }
+        .padding(14)
+        .glassBackground(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+    }
+
+    private func bulkButton(_ title: String, symbol: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            bulkLabel(title, symbol: symbol, destructive: destructive)
+        }
+        .buttonStyle(PressableStyle(scale: 0.9))
+        .disabled(selection.isEmpty)
+    }
+
+    private func bulkLabel(_ title: String, symbol: String, destructive: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
+            Text(title).font(Theme.ui(11, .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(destructive ? Theme.ember : Theme.paper)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
+    }
+
+    /// Marks every known chapter of the selected series read, or clears their read chapters.
+    private func markSelected(read: Bool) {
+        for book in selectedBooks {
+            guard let series = book.series else { continue }
+            let keys = read ? (series.chapters ?? []).map(\.key) : series.readChapters
+            if !keys.isEmpty { library.setChapters(keys, read: read, for: book.id) }
+        }
+        Haptics.success()
+    }
+
+    private func addSelected(to shelf: Shelf) {
+        for book in selectedBooks where !book.shelfIDs.contains(shelf.id) { library.toggle(shelf.id, for: book.id) }
+        Haptics.success()
+    }
+
+    /// Queues the unread chapters of every selected series whose source is installed.
+    private func downloadSelected() {
+        for book in selectedBooks {
+            guard let series = book.series, let source = sources.source(series.sourceKey) else { continue }
+            let unread = series.unreadChapters
+            if !unread.isEmpty { downloads.enqueue(unread, source: source, manga: series.manga) }
+        }
+        Haptics.success()
+    }
+
+    private func removeSelected(deletingDownloads: Bool) {
+        for book in selectedBooks { removeBook(book, deletingDownloads: deletingDownloads) }
+        selection = []
+        selecting = false
     }
 
     private var noResults: some View {

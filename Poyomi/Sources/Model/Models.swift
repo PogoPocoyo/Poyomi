@@ -64,6 +64,9 @@ struct ReadingSession: Codable, Identifiable, Hashable {
     var startPage: Int
     var endPage: Int
     var duration: TimeInterval
+    /// The chapter this session finished; nil for sessions recorded before history kept it.
+    var chapterKey: String? = nil
+    var chapterTitle: String? = nil
 
     var pages: Int { max(0, endPage - startPage) }
 }

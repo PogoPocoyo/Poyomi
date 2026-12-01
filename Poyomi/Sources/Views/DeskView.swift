@@ -52,9 +52,24 @@ struct DeskView: View {
                 .textCase(.uppercase)
                 .tracking(1.6)
                 .foregroundStyle(Theme.amber)
-            Text("Reading Desk")
-                .font(Theme.display(42, .bold))
-                .foregroundStyle(Theme.paper)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Reading Desk")
+                    .font(Theme.display(42, .bold))
+                    .foregroundStyle(Theme.paper)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer()
+                NavigationLink(value: Route.history) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Theme.paper)
+                        .frame(width: 44, height: 44)
+                        .glassBackground(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.88))
+                .accessibilityLabel("Reading history")
+            }
             let streak = library.currentStreak
             HStack(spacing: 6) {
                 Image(systemName: streak > 0 ? "flame.fill" : "flame")
