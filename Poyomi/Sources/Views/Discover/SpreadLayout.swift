@@ -41,13 +41,13 @@ struct SpreadLayout: Equatable {
 
     /// The first page of `spread`; `pageCount` for the chapter-end slot.
     func firstPage(of spread: Int) -> Int {
-        guard spread < spreads.count else { return pageCount }
+        guard !spreads.isEmpty, spread < spreads.count else { return pageCount }
         return spreads[max(spread, 0)].first ?? 0
     }
 
     /// The last page of `spread`; `pageCount` for the chapter-end slot.
     func lastPage(of spread: Int) -> Int {
-        guard spread < spreads.count else { return pageCount }
+        guard !spreads.isEmpty, spread < spreads.count else { return pageCount }
         return spreads[max(spread, 0)].last ?? 0
     }
 

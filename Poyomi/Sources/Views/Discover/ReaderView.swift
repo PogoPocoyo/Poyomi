@@ -383,6 +383,9 @@ struct ReaderView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .environment(\.layoutDirection, mode == .rightToLeft ? .rightToLeft : .leftToRight)
+            // Tags switch between page and spread indices when spreads turn on or off (often mid-rotation); a fresh
+            // TabView starts from `page` instead of reporting its old index, which would mean something else now.
+            .id(layout != nil)
         }
         .ignoresSafeArea()
     }

@@ -85,6 +85,16 @@ final class AutoBackupTests: XCTestCase {
         XCTAssertEqual(backup.repositories, ["https://example.com/index.min.json"])
         XCTAssertEqual(backup.preferences?.fit, "height")
     }
+
+    func testWriteKeepsTheNewFileWhenTheClockWentBack() throws {
+        let later = ["Poyomi-2027-01-01-0900.json", "Poyomi-2027-01-02-0900.json", "Poyomi-2027-01-03-0900.json"]
+        for name in later { try Data([2]).write(to: folder.appendingPathComponent(name)) }
+        let contents = BackupContents(snapshot: LibrarySnapshot(books: [], shelves: [], yearlyGoal: 1),
+                                      repositories: [], sources: [], preferences: nil)
+        let url = try AutoBackup.write(contents, date: now, keep: 2, to: folder)
+        let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)))
+        XCTAssertEqual(remaining, [url.lastPathComponent, "Poyomi-2027-01-03-0900.json"])
+    }
 }
 
 final class BackupPreferencesTests: XCTestCase {
@@ -195,6 +205,16 @@ final class BackupPreferencesTests: XCTestCase {
         let backup = try LibraryBackup.decode(Data(json.utf8))
         XCTAssertEqual(backup.preferences?.fit, "diagonal")
         XCTAssertEqual(backup.preferences?.imageCacheLimit, 7)
+    }
+
+    func testPreferenceOfTheWrongTypeIsDroppedNotFatal() throws {
+        let json = #"""
+        {"version":4,"exported":"2026-03-04T05:06:07Z","covers":{},"library":{"books":[],"shelves":[],"yearlyGoal":5},
+         "preferences":{"fit":"height","cropBorders":"yes","imageCacheLimit":"big","brightness":0.5}}
+        """#
+        let backup = try LibraryBackup.decode(Data(json.utf8))
+        XCTAssertEqual(backup.version, 4)
+        XCTAssertEqual(backup.preferences, BackupPreferences(fit: "height", brightness: 0.5))
     }
 
     func testSummaryMentionsRestoredSettings() {

@@ -88,7 +88,8 @@ enum AutoBackup {
 
     /// Whether `name` is a backup this app wrote. Anything else in the folder, renamed copies included, is left alone.
     static func isBackupFile(_ name: String) -> Bool {
-        name.range(of: #"^Poyomi-\d{4}-\d{2}-\d{2}-\d{4}\.json$"#, options: .regularExpression) != nil
+        // ASCII digits only: `\d` would also match other scripts' digits.
+        name.range(of: #"^Poyomi-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}\.json$"#, options: .regularExpression) != nil
     }
 
     /// The backups to delete so only the newest `keep` remain.
@@ -102,14 +103,17 @@ enum AutoBackup {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(fileName(for: date))
         try contents.encoded(exported: date).write(to: url, options: .atomic)
-        prune(in: folder, keep: keep)
+        prune(in: folder, keep: keep, sparing: url.lastPathComponent)
         return url
     }
 
-    static func prune(in folder: URL, keep: Int) {
+    /// `sparing` is the file just written: it always stays, even if a clock set back gave it an older name.
+    static func prune(in folder: URL, keep: Int, sparing: String? = nil) {
         let manager = FileManager.default
         guard let names = try? manager.contentsOfDirectory(atPath: folder.path(percentEncoded: false)) else { return }
-        for name in filesToPrune(names, keep: keep) {
+        let others = names.filter { $0 != sparing }
+        let keepOthers = sparing.map { names.contains($0) } == true ? keep - 1 : keep
+        for name in filesToPrune(others, keep: keepOthers) {
             try? manager.removeItem(at: folder.appendingPathComponent(name))
         }
     }
@@ -137,11 +141,12 @@ enum AutoBackup {
         return url
     }
 
-    /// Backs up if automatic backups are on and one is due.
+    /// Backs up if automatic backups are on and one is due. An empty library is skipped, so a library that failed to
+    /// load (or was erased) never rotates the good backups out.
     @MainActor
     @discardableResult
     static func backUpIfDue(library: LibraryStore, sources: SourceManager, now: Date = Date()) async throws -> URL? {
-        guard isDue(last: AppSettings.lastAutoBackup, now: now, frequency: AppSettings.autoBackupFrequency) else { return nil }
+        guard !library.books.isEmpty, isDue(last: AppSettings.lastAutoBackup, now: now, frequency: AppSettings.autoBackupFrequency) else { return nil }
         return try await backUp(library: library, sources: sources)
     }
 

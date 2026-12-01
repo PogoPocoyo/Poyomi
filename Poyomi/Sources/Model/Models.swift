@@ -246,6 +246,20 @@ struct BackupPreferences: Codable, Equatable {
 }
 
 extension BackupPreferences {
+    /// Lenient: a value of an unexpected type (another version's) is dropped rather than failing the whole backup.
+    /// In an extension, so the memberwise initialiser stays.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys) -> T? {
+            try? container.decodeIfPresent(T.self, forKey: key)
+        }
+        self.init(fit: value(.fit), cropBorders: value(.cropBorders), tapZones: value(.tapZones), invertTaps: value(.invertTaps),
+                  brightness: value(.brightness), filter: value(.filter), keepScreenOn: value(.keepScreenOn),
+                  autoScrollSpeed: value(.autoScrollSpeed), spreads: value(.spreads), deleteAfterReading: value(.deleteAfterReading),
+                  downloadsWifiOnly: value(.downloadsWifiOnly), imageCacheLimit: value(.imageCacheLimit),
+                  reduceMotion: value(.reduceMotion), libraryGrid: value(.libraryGrid), librarySort: value(.librarySort))
+    }
+
     /// The settings currently in effect in `defaults`, built-in defaults included.
     static func collect(from defaults: UserDefaults = .standard) -> BackupPreferences {
         let reader = ReaderSettings.load(from: defaults)
