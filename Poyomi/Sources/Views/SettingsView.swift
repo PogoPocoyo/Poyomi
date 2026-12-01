@@ -103,7 +103,7 @@ struct SettingsView: View {
                 downloads.deleteAll()
             }
         } message: {
-            Text("All books, notes, sessions, shelves and downloaded chapters will be permanently deleted. Export a backup first if you might want them back.")
+            Text("All series, reading history, shelves and downloaded chapters will be permanently deleted. Export a backup first if you might want them back.")
         }
         .sheet(isPresented: $showStorage, onDismiss: {
             // Storage can change the delete-after-reading switch and clear the cache.
@@ -241,7 +241,7 @@ struct SettingsView: View {
                 }
             }
             divider
-            row("target", "Yearly goal", subtitle: "Books to finish in \(String(currentYear))") {
+            row("target", "Yearly goal", subtitle: "Series to finish in \(String(currentYear))") {
                 goalStepper
             }
         }
@@ -438,7 +438,7 @@ struct SettingsView: View {
             // Captured here on the main actor; the export itself is written off it.
             ShareLink(item: LibraryExport(contents: BackupContents(library: library, sources: sources)),
                       preview: SharePreview("Poyomi Library Backup", image: Image(systemName: "books.vertical"))) {
-                row("square.and.arrow.up", "Export backup", subtitle: "Books, progress, covers, sources and settings as JSON") { chevron }
+                row("square.and.arrow.up", "Export backup", subtitle: "Series, progress, covers, sources and settings as JSON") { chevron }
             }
             .buttonStyle(PressableStyle(scale: 0.98))
             divider
@@ -448,11 +448,6 @@ struct SettingsView: View {
             .disabled(restoreStatus != nil)
             divider
             autoBackupRows
-            divider
-            buttonRow("sparkles", "Add sample books", subtitle: "A dozen titles to explore Poyomi") {
-                Haptics.soft()
-                withAnimation(Theme.spring) { library.loadSamples() }
-            }
             divider
             buttonRow("trash", "Erase library", subtitle: "Start over from scratch", destructive: true) { confirmErase = true }
         }

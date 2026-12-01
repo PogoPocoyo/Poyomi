@@ -44,7 +44,8 @@ final class ReaderOverrideTests: XCTestCase {
 
         let reloaded = LibraryStore(fileName: fileName)
         XCTAssertEqual(reloaded.readerOverrideCount, 0)
-        XCTAssertEqual(reloaded.books.count, 4)
+        // The plain book doesn't survive a reload: Poyomi only keeps series.
+        XCTAssertEqual(reloaded.books.count, 3)
     }
 }
 

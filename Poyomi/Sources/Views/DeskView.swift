@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The reading desk: books in progress, quick logging and the week at a glance.
+/// The reading desk: series in progress, where you left off and the week at a glance.
 struct DeskView: View {
     /// Opens the source search sheet from the empty state.
     var onSearch: () -> Void
@@ -8,9 +8,6 @@ struct DeskView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(\.zoomNamespace) private var zoom
     @State private var focusedID: UUID?
-    @State private var logBook: Book?
-    @State private var sessionBook: Book?
-    @State private var confettiTrigger = 0
 
     private var reading: [Book] { library.reading }
 
@@ -46,24 +43,6 @@ struct DeskView: View {
             .padding(.bottom, 130)
         }
         .scrollIndicators(.hidden)
-        .overlay(alignment: .top) { ConfettiBurst(trigger: confettiTrigger).padding(.top, 260) }
-        .sheet(item: $logBook) { book in
-            LogProgressSheet(bookID: book.id) { finished in
-                if finished { celebrate() }
-            }
-        }
-        .fullScreenCover(item: $sessionBook) { book in
-            ReadingSessionView(bookID: book.id) { finished in
-                if finished { celebrate() }
-            }
-        }
-    }
-
-    private func celebrate() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            Haptics.success()
-            confettiTrigger += 1
-        }
     }
 
     private var header: some View {
@@ -81,7 +60,7 @@ struct DeskView: View {
                 Image(systemName: streak > 0 ? "flame.fill" : "flame")
                     .foregroundStyle(streak > 0 ? Theme.ember : Theme.tertiaryText)
                     .symbolEffect(.pulse, isActive: streak > 0)
-                Text(streak > 0 ? "\(streak)-day reading streak" : "Read a few pages to start a streak")
+                Text(streak > 0 ? "\(streak)-day reading streak" : "Finish a chapter to start a streak")
             }
             .font(Theme.ui(14, .medium))
             .foregroundStyle(Theme.secondaryText)
@@ -176,11 +155,6 @@ struct DeskView: View {
                             statLine(symbol: "bookmark", text: last)
                         }
                         statLine(symbol: "puzzlepiece.extension", text: series.sourceName)
-                    } else {
-                        statLine(symbol: "book.pages", text: book.pageCount.map { "Page \(book.currentPage) of \($0)" } ?? "Page \(book.currentPage)")
-                    }
-                    if let remaining = book.pagesRemaining {
-                        statLine(symbol: "hourglass", text: "\(remaining) pages to go")
                     }
                     if let minutes = book.minutesRemainingEstimate {
                         statLine(symbol: "clock", text: "≈ \(Format.duration(Double(minutes) * 60)) left")
@@ -192,25 +166,10 @@ struct DeskView: View {
             }
             .animation(Theme.spring, value: book.id)
 
-            if book.isSeries {
-                NavigationLink(value: Route.book(book.id)) {
-                    Label("Continue reading", systemImage: "book.pages.fill")
-                }
-                .buttonStyle(PrimaryButtonStyle(tint: book.tint))
-            } else {
-                HStack(spacing: 12) {
-                    Button {
-                        Haptics.tap()
-                        logBook = book
-                    } label: { Label("Log pages", systemImage: "plus.forwardslash.minus") }
-                        .buttonStyle(SecondaryButtonStyle())
-                    Button {
-                        Haptics.rigid()
-                        sessionBook = book
-                    } label: { Label("Session", systemImage: "timer") }
-                        .buttonStyle(PrimaryButtonStyle(tint: book.tint))
-                }
+            NavigationLink(value: Route.book(book.id)) {
+                Label("Continue reading", systemImage: "book.pages.fill")
             }
+            .buttonStyle(PrimaryButtonStyle(tint: book.tint))
         }
         .card(padding: 20, radius: 30)
     }
@@ -232,20 +191,20 @@ struct DeskView: View {
 
     private var weekStrip: some View {
         let days = library.recentActivity(days: 7)
-        let maxPages = max(1, days.map(\.pages).max() ?? 1)
-        let total = days.reduce(0) { $0 + $1.pages }
+        let maxChapters = max(1, days.map(\.chapters).max() ?? 1)
+        let total = days.reduce(0) { $0 + $1.chapters }
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
                 Text("This week").sectionTitle()
                 Spacer()
-                Text("\(total) pages")
+                Text("\(total) \(total == 1 ? "chapter" : "chapters")")
                     .font(Theme.ui(14, .bold))
                     .foregroundStyle(Theme.paper)
                     .contentTransition(.numericText(value: Double(total)))
             }
             HStack(alignment: .bottom, spacing: 10) {
                 ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
-                    WeekBar(day: day, fraction: Double(day.pages) / Double(maxPages), index: index,
+                    WeekBar(day: day, fraction: Double(day.chapters) / Double(maxChapters), index: index,
                             isToday: Calendar.current.isDateInToday(day.date))
                 }
             }
@@ -312,7 +271,7 @@ struct DeskView: View {
             Text("Nothing open on the desk")
                 .font(Theme.display(22, .bold))
                 .foregroundStyle(Theme.paper)
-            Text(library.upNext.isEmpty ? "Find a series and start reading — your progress, sessions and streak live here."
+            Text(library.upNext.isEmpty ? "Find a series and start reading — your progress and streak live here."
                                         : "Pick something from Up Next below to start reading.")
                 .font(Theme.ui(15))
                 .foregroundStyle(Theme.secondaryText)
@@ -342,10 +301,10 @@ private struct WeekBar: View {
                 VStack {
                     Spacer(minLength: 0)
                     Capsule()
-                        .fill(day.pages > 0 ? AnyShapeStyle(LinearGradient(colors: [Theme.amber, Theme.ember], startPoint: .top, endPoint: .bottom))
+                        .fill(day.chapters > 0 ? AnyShapeStyle(LinearGradient(colors: [Theme.amber, Theme.ember], startPoint: .top, endPoint: .bottom))
                                             : AnyShapeStyle(Color.white.opacity(0.08)))
                         .frame(height: max(8, geo.size.height * (grown ? fraction : 0)))
-                        .shadow(color: day.pages > 0 ? Theme.amber.opacity(0.35) : .clear, radius: 6)
+                        .shadow(color: day.chapters > 0 ? Theme.amber.opacity(0.35) : .clear, radius: 6)
                 }
             }
             Text(day.date.formatted(.dateTime.weekday(.narrow)))
@@ -354,7 +313,7 @@ private struct WeekBar: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(day.date.formatted(.dateTime.weekday(.wide))): \(day.pages) pages")
+        .accessibilityLabel("\(day.date.formatted(.dateTime.weekday(.wide))): \(day.chapters) chapters")
         .onAppear {
             withAnimation(.spring(response: 0.7, dampingFraction: 0.7).delay(0.1 + Double(index) * 0.05)) { grown = true }
         }

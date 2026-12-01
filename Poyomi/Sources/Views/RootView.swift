@@ -87,8 +87,8 @@ struct RootView: View {
                         SeriesDetailView(sourceKey: series.sourceKey, manga: series.manga)
                             .zoomDestination(id, in: zoom)
                     } else {
-                        BookDetailView(bookID: id)
-                            .zoomDestination(id, in: zoom)
+                        // Every library entry follows a series; this only shows for an id that was just removed.
+                        Color.clear
                     }
                 case .series(let route):
                     SeriesDetailView(sourceKey: route.sourceKey, manga: route.manga)
@@ -107,6 +107,12 @@ struct RootView: View {
         .tint(Theme.amber)
         // Pushed in onDismiss rather than after a fixed delay: a push while the sheet is still closing can be dropped,
         // and the close takes longer on slow devices.
+        .alert("Books removed", isPresented: Binding(get: { library.removedBooksNotice > 0 },
+                                                     set: { if !$0 { library.dismissRemovedBooksNotice() } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Poyomi is now a reader for manga, manhwa and manhua, so \(library.removedBooksNotice) \(library.removedBooksNotice == 1 ? "book was" : "books were") removed from your library. Your series are unchanged.")
+        }
         .sheet(item: $searchRequest, onDismiss: pushRouteAfterSearch) { request in
             SearchSheet(request: request) { route in
                 routeAfterSearch = route

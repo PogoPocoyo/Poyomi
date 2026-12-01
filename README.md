@@ -1,6 +1,6 @@
 # Poyomi
 
-A personal library for iPhone and iPad — books, manga, manhwa and manhua in one place. Written natively in SwiftUI, dark and typographic, with motion that follows your fingers.
+A reader for manga, manhwa and manhua on iPhone and iPad. Written natively in SwiftUI, dark and typographic, with motion that follows your fingers.
 
 **Download:** grab `Poyomi-unsigned.ipa` from the [latest release](https://github.com/PogoPocoyo/Poyomi/releases/tag/latest). It's unsigned: sign and install it with Feather, Sideloadly or AltStore using your own certificate. Requires iOS 17 or later.
 
@@ -11,11 +11,9 @@ A personal library for iPhone and iPad — books, manga, manhwa and manhua in on
 - **Source home pages**: sources that provide one (Comix, Weeb Central, MangaDex…) open on their own home page in Discover — featured carousels, latest-chapter lists, rows with "See all", ranked lists, banners and filter shortcuts — with the source's listings as tabs beside it.
 - **Reader**: vertical webtoon scroll, or paged right-to-left / left-to-right with pinch and double-tap zoom. Controls hide automatically, there's a page scrubber and chapter skipping, and pages load in priority order around your position. Finished chapters count as reading sessions, so stats and streaks include comics.
 - **One search for every source**: the tab bar's search button searches all installed sources at once. A title found on several sources is one row; tap it and pick the source to read from.
-- **Book page**: a cover you can tilt in 3D with a sliding glare, a backdrop tinted from the cover's colours, status switcher, progress ring, rating, description, subjects, shelves, notes and quotes, and a reading log.
-- **Reading desk**: a carousel of what you're reading with 3D page-flip scrolling, quick page logging, a 7-day activity chart, your streak and an "Up next" row.
-- **Reading sessions**: a full-screen timer that keeps the screen awake and estimates time left from your own pace.
-- **Insights**: a yearly goal ring with pace, pages and hours read, pages-by-month chart, library breakdown and most-shelved authors.
-- **Your data stays on the device**: export and import a full JSON backup (covers, sources, repositories and settings included; importing merges reading progress and reinstalls missing sources), turn on daily or weekly automatic backups that appear in the Files app, or load a sample library.
+- **Reading desk**: a carousel of the series you're reading with 3D page-flip scrolling, chapters read and time left at your own pace, a 7-day chapter chart, your streak and an "Up next" row.
+- **Insights**: a yearly goal of series to finish with pace, chapters and hours read, a chapters-by-month chart, library breakdown and your most-read sources.
+- **Your data stays on the device**: export and import a full JSON backup (covers, sources, repositories and settings included; importing merges reading progress and reinstalls missing sources), turn on daily or weekly automatic backups that appear in the Files app.
 
 ## Repository layout
 
@@ -64,9 +62,9 @@ Bundle identifier: `com.pogopocoyo.poyomi`.
 
 | Argument | Effect |
 | --- | --- |
-| `-PoyomiDemo` | Use a separate demo library seeded with sample books |
+| `-PoyomiDemo` | Use a separate demo library seeded with made-up series |
 | `-PoyomiTab library\|discover\|desk\|insights` | Start on a tab |
-| `-PoyomiOpenBook N` | Open the Nth book |
+| `-PoyomiOpenBook N` | Open the Nth series in the library |
 | `-PoyomiSearchSheet ["query"]` | Open the search sheet, optionally searching (after `-PoyomiInstallSource`, once installed) |
 | `-PoyomiInstallSource multi.mangadex` | Install a source from the default repositories and select it |
 | `-PoyomiListingIndex N` | With the above, use the source's Nth listing |

@@ -2,9 +2,9 @@ import Foundation
 import Observation
 import SwiftUI
 
-struct MonthPages: Identifiable, Hashable {
+struct MonthChapters: Identifiable, Hashable {
     let month: Int
-    let pages: Int
+    let chapters: Int
     var id: Int { month }
 
     var label: String { Calendar.current.veryShortMonthSymbols[month - 1] }
@@ -12,7 +12,7 @@ struct MonthPages: Identifiable, Hashable {
 
 struct DayActivity: Identifiable, Hashable {
     let date: Date
-    let pages: Int
+    let chapters: Int
     let minutes: Int
     var id: Date { date }
 }
@@ -25,6 +25,9 @@ final class LibraryStore {
     private(set) var yearlyGoal: Int = 24
     /// New chapters found by update checks, newest first.
     private(set) var updates: [UpdateEntry] = []
+
+    /// Books (entries without a series) dropped when this library was loaded; shown once, then cleared.
+    private(set) var removedBooksNotice = 0
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let fileURL: URL
@@ -46,10 +49,17 @@ final class LibraryStore {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         do {
             let decoded = try JSONDecoder.poyomi.decode(LibrarySnapshot.self, from: data)
-            books = decoded.books
+            let kept = Self.seriesOnly(decoded.books)
+            books = kept.series
             shelves = decoded.shelves
             yearlyGoal = decoded.yearlyGoal
             updates = decoded.updates ?? []
+            if !kept.removed.isEmpty {
+                // Poyomi only follows series now. Plain books from older versions are removed once, with their covers.
+                for book in kept.removed { CoverStore.delete(named: book.coverFile) }
+                removedBooksNotice = kept.removed.count
+                saveNow()
+            }
         } catch {
             // Keep the unreadable file aside instead of overwriting the user's data.
             let backup = fileURL.deletingPathExtension().appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970)).json")
@@ -69,6 +79,13 @@ final class LibraryStore {
             }
         }
     }
+
+    /// Splits entries into series (kept) and plain books (no longer supported).
+    nonisolated static func seriesOnly(_ entries: [Book]) -> (series: [Book], removed: [Book]) {
+        (entries.filter(\.isSeries), entries.filter { !$0.isSeries })
+    }
+
+    func dismissRemovedBooksNotice() { removedBooksNotice = 0 }
 
     func saveNow() {
         saveTask?.cancel()
@@ -126,14 +143,10 @@ final class LibraryStore {
             switch status {
             case .reading:
                 if book.dateStarted == nil || current.status == .finished { book.dateStarted = Date() }
-                if current.status == .finished { book.currentPage = 0; book.dateFinished = nil }
+                if current.status == .finished { book.dateFinished = nil }
             case .finished:
                 if book.dateStarted == nil { book.dateStarted = Date() }
                 book.dateFinished = Date()
-                if let total = book.pageCount, book.currentPage < total {
-                    book.sessions.append(ReadingSession(date: Date(), startPage: book.currentPage, endPage: total, duration: 0))
-                    book.currentPage = total
-                }
             case .wantToRead:
                 book.dateFinished = nil
             case .abandoned:
@@ -141,41 +154,6 @@ final class LibraryStore {
             }
         }
         return status == .finished
-    }
-
-    /// Records progress up to `page`. Returns true if this completed the book.
-    @discardableResult
-    func logProgress(_ id: UUID, toPage page: Int, duration: TimeInterval = 0) -> Bool {
-        guard let current = book(id) else { return false }
-        let target = max(0, min(page, current.pageCount ?? Int.max))
-        let reachedEnd = current.pageCount.map { target >= $0 && $0 > 0 } ?? false
-        update(id) { book in
-            if target != book.currentPage || duration > 0 {
-                book.sessions.append(ReadingSession(date: Date(), startPage: book.currentPage, endPage: max(target, book.currentPage), duration: duration))
-            }
-            book.currentPage = target
-            if book.status != .reading && !reachedEnd {
-                book.status = .reading
-                book.dateStarted = book.dateStarted ?? Date()
-            }
-            if reachedEnd && book.status != .finished {
-                book.status = .finished
-                book.dateFinished = Date()
-            }
-        }
-        return reachedEnd && current.status != .finished
-    }
-
-    func deleteSession(_ sessionID: UUID, from bookID: UUID) {
-        update(bookID) { $0.sessions.removeAll { $0.id == sessionID } }
-    }
-
-    func addNote(_ note: BookNote, to bookID: UUID) {
-        update(bookID) { $0.notes.insert(note, at: 0) }
-    }
-
-    func deleteNote(_ noteID: UUID, from bookID: UUID) {
-        update(bookID) { $0.notes.removeAll { $0.id == noteID } }
     }
 
     func setCover(_ data: Data, for bookID: UUID) {
@@ -201,7 +179,6 @@ final class LibraryStore {
         var book = Book(title: manga.title, authors: manga.creators, status: status)
         book.summary = manga.description
         book.subjects = Array((manga.tags ?? []).prefix(10))
-        book.publisher = source.name
         var link = SeriesLink(sourceKey: source.key, sourceName: source.name, manga: manga.withoutChapters,
                               chapterCount: manga.chapters?.count ?? 0)
         if let chapters = manga.chapters {
@@ -258,7 +235,6 @@ final class LibraryStore {
         guard book(bookID)?.series != nil else { return }
         update(bookID) { book in
             book.series = link
-            book.publisher = link.sourceName
             if let description = link.manga.description, !description.isEmpty { book.summary = description }
         }
         if let coverData { setCover(coverData, for: bookID) }
@@ -347,9 +323,7 @@ final class LibraryStore {
             guard var series = book.series, !series.readChapters.contains(chapter.key) else { return }
             series.readChapters.append(chapter.key)
             book.series = series
-            let pageCount = max(1, pages)
-            book.sessions.append(ReadingSession(date: Date(), startPage: book.currentPage, endPage: book.currentPage + pageCount, duration: duration))
-            book.currentPage += pageCount
+            book.sessions.append(ReadingSession(date: Date(), startPage: 0, endPage: max(1, pages), duration: duration))
             if book.status != .reading && book.status != .finished {
                 book.status = .reading
                 book.dateStarted = book.dateStarted ?? Date()
@@ -402,7 +376,7 @@ final class LibraryStore {
 
     private var calendar: Calendar { Calendar.current }
 
-    func finishedBooks(in year: Int) -> [Book] {
+    func finishedSeries(in year: Int) -> [Book] {
         books.filter { book in
             guard book.status == .finished, let date = book.dateFinished else { return false }
             return calendar.component(.year, from: date) == year
@@ -413,12 +387,13 @@ final class LibraryStore {
         books.flatMap(\.sessions).filter { calendar.component(.year, from: $0.date) == year }
     }
 
-    func pagesByMonth(in year: Int) -> [MonthPages] {
+    /// Chapters finished per month: every session is one chapter.
+    func chaptersByMonth(in year: Int) -> [MonthChapters] {
         var totals = [Int](repeating: 0, count: 12)
         for session in sessions(in: year) {
-            totals[calendar.component(.month, from: session.date) - 1] += session.pages
+            totals[calendar.component(.month, from: session.date) - 1] += 1
         }
-        return totals.enumerated().map { MonthPages(month: $0.offset + 1, pages: $0.element) }
+        return totals.enumerated().map { MonthChapters(month: $0.offset + 1, chapters: $0.element) }
     }
 
     func recentActivity(days: Int = 7) -> [DayActivity] {
@@ -427,13 +402,13 @@ final class LibraryStore {
         return (0..<days).reversed().compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
             let matching = all.filter { calendar.isDate($0.date, inSameDayAs: day) }
-            return DayActivity(date: day, pages: matching.reduce(0) { $0 + $1.pages },
+            return DayActivity(date: day, chapters: matching.count,
                                minutes: Int(matching.reduce(0) { $0 + $1.duration } / 60))
         }
     }
 
     var currentStreak: Int {
-        let days = Set(books.flatMap(\.sessions).filter { $0.pages > 0 || $0.duration > 0 }.map { calendar.startOfDay(for: $0.date) })
+        let days = Set(books.flatMap(\.sessions).map { calendar.startOfDay(for: $0.date) })
         var day = calendar.startOfDay(for: Date())
         if !days.contains(day) {
             guard let yesterday = calendar.date(byAdding: .day, value: -1, to: day), days.contains(yesterday) else { return 0 }
@@ -455,6 +430,17 @@ final class LibraryStore {
             .prefix(limit).map { (name: $0.key, count: $0.value) }
     }
 
+    /// Sources ranked by how many chapters were read from them.
+    func topSources(limit: Int = 4) -> [(name: String, chapters: Int)] {
+        var counts: [String: Int] = [:]
+        for book in books {
+            guard let name = book.series?.sourceName, !book.sessions.isEmpty else { continue }
+            counts[name, default: 0] += book.sessions.count
+        }
+        return counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .prefix(limit).map { (name: $0.key, chapters: $0.value) }
+    }
+
     func count(_ status: ReadingStatus) -> Int { books.filter { $0.status == status }.count }
 
     // MARK: Backup
@@ -466,7 +452,10 @@ final class LibraryStore {
     @discardableResult
     func importBackup(_ data: Data) throws -> BackupImportResult {
         let backup = try LibraryBackup.decode(data)
-        let outcome = LibraryMerge.merge(books: books, shelves: shelves, updates: updates, with: backup.library)
+        // Backups from the book-tracking days may hold plain books; only series come across.
+        var incoming = backup.library
+        incoming.books = Self.seriesOnly(incoming.books).series
+        let outcome = LibraryMerge.merge(books: books, shelves: shelves, updates: updates, with: incoming)
         // Only write covers a book still uses: a merged book keeps its own cover, so the backup's copy would be an orphan.
         let used = Set(outcome.books.compactMap(\.coverFile))
         for (name, cover) in backup.covers where used.contains(name) { CoverStore.write(cover, named: name) }
@@ -488,37 +477,17 @@ final class LibraryStore {
         saveNow()
     }
 
-    // MARK: Samples
+    // MARK: Demo
 
-    func loadSamples() {
+    /// Fills an empty library with made-up series for the `-PoyomiDemo` screenshots. Not offered to people:
+    /// the series point at no real source.
+    func loadDemoLibrary() {
         let sample = SampleLibrary.make()
         let existing = Set(shelves.map(\.name))
         shelves.append(contentsOf: sample.shelves.filter { !existing.contains($0.name) })
         books.append(contentsOf: sample.books)
         books.sort { $0.lastActivity > $1.lastActivity }
         scheduleSave()
-        Task { await fetchMissingCovers() }
-    }
-
-    /// Looks up artwork for books that don't have a cover yet (e.g. samples, or books from older versions or backups).
-    func fetchMissingCovers() async {
-        let targets = books.filter { $0.coverFile == nil && $0.series == nil }.map { ($0.id, $0.title, $0.authors.first ?? "", $0.isbn) }
-        await withTaskGroup(of: (UUID, Data?).self) { group in
-            for (id, title, author, isbn) in targets {
-                group.addTask {
-                    var result: CatalogBook?
-                    if let isbn { result = try? await OpenLibrary.lookup(isbn: isbn) }
-                    if result?.coverID == nil {
-                        result = (try? await OpenLibrary.search("\(title) \(author)", limit: 3))?.first { $0.coverID != nil }
-                    }
-                    guard let coverID = result?.coverID else { return (id, nil) }
-                    return (id, await OpenLibrary.coverData(id: coverID))
-                }
-            }
-            for await (id, data) in group {
-                if let data, book(id)?.coverFile == nil { setCover(data, for: id) }
-            }
-        }
     }
 }
 

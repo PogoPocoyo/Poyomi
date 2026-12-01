@@ -197,7 +197,6 @@ final class LibraryMigrationTests: XCTestCase {
         link.chapters = [SourceChapter(key: "1", chapterNumber: 1)]
         link.readChapters = ["1"]
         book.series = link
-        book.publisher = "Old Source"
         return book
     }
 
@@ -212,7 +211,6 @@ final class LibraryMigrationTests: XCTestCase {
         let shelf = store.addShelf(named: "Favourites")
         var book = seriesBook("Series", mangaKey: "m")
         book.sessions = [ReadingSession(date: Date(), startPage: 0, endPage: 20, duration: 600)]
-        book.notes = [BookNote(text: "Great arc", page: nil, isQuote: false)]
         book.shelfIDs = [shelf.id]
         store.add(book)
         let other = seriesBook("Other", mangaKey: "other")
@@ -229,10 +227,8 @@ final class LibraryMigrationTests: XCTestCase {
         let migrated = store.book(book.id)
         XCTAssertEqual(migrated?.series?.sourceKey, "new#src")
         XCTAssertEqual(migrated?.series?.readChapters, ["n1"])
-        XCTAssertEqual(migrated?.publisher, "New Source")
         XCTAssertEqual(migrated?.status, .reading)
         XCTAssertEqual(migrated?.sessions.count, 1)
-        XCTAssertEqual(migrated?.notes.map(\.text), ["Great arc"])
         XCTAssertEqual(migrated?.shelfIDs, [shelf.id])
         XCTAssertEqual(store.books.count, 2)
         XCTAssertNotNil(store.book(forSeries: "new#src", mangaKey: "n"))

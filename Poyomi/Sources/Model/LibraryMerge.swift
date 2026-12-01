@@ -9,11 +9,11 @@ struct BackupImportResult: Equatable {
     /// The backup's settings, applied by the caller after the library merge. Nil for backups older than version 4.
     var preferences: BackupPreferences? = nil
 
-    /// The short line shown after an import, e.g. "Added 3 books, updated 2, reinstalling 4 sources."
+    /// The short line shown after an import, e.g. "Added 3 series, updated 2, reinstalling 4 sources."
     func summary(reinstalling count: Int) -> String {
         var parts: [String] = []
-        if added > 0 { parts.append("added \(added) \(added == 1 ? "book" : "books")") }
-        if updated > 0 { parts.append(added > 0 ? "updated \(updated)" : "updated \(updated) \(updated == 1 ? "book" : "books")") }
+        if added > 0 { parts.append("added \(added) series") }
+        if updated > 0 { parts.append(added > 0 ? "updated \(updated)" : "updated \(updated) series") }
         if count > 0 { parts.append("reinstalling \(count) \(count == 1 ? "source" : "sources")") }
         let settings = preferences == nil ? "" : " Restored your settings."
         guard !parts.isEmpty else { return "Everything in that backup is already in your library." + settings }
@@ -139,11 +139,8 @@ enum LibraryMerge {
         var book = existing
         let incomingIsNewer = incoming.lastActivity > existing.lastActivity
 
-        book.currentPage = max(existing.currentPage, incoming.currentPage)
         let sessions = appendingNew(existing.sessions, incoming.sessions)
         if sessions.count != existing.sessions.count { book.sessions = sessions.sorted { $0.date < $1.date } }
-        let notes = appendingNew(existing.notes, incoming.notes)
-        if notes.count != existing.notes.count { book.notes = notes.sorted { $0.date > $1.date } }
         book.shelfIDs = existing.shelfIDs + incoming.shelfIDs.filter { !existing.shelfIDs.contains($0) }
         book.isFavorite = existing.isFavorite || incoming.isFavorite
         if book.rating == 0 { book.rating = incoming.rating }
@@ -160,11 +157,6 @@ enum LibraryMerge {
         }
 
         // Fill in details the library copy is missing.
-        book.isbn = existing.isbn ?? incoming.isbn
-        book.openLibraryKey = existing.openLibraryKey ?? incoming.openLibraryKey
-        book.pageCount = existing.pageCount ?? incoming.pageCount
-        book.publishYear = existing.publishYear ?? incoming.publishYear
-        book.publisher = existing.publisher ?? incoming.publisher
         book.summary = existing.summary ?? incoming.summary
         if book.subjects.isEmpty { book.subjects = incoming.subjects }
         if book.coverFile == nil, let file = incoming.coverFile {

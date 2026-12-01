@@ -124,7 +124,7 @@ struct LibraryView: View {
                 newShelfName = ""
             }
         } message: {
-            Text("Shelves group books any way you like — moods, seasons, book clubs.")
+            Text("Shelves group series any way you like — moods, genres, what to read next.")
         }
         .confirmationDialog("Delete shelf?", isPresented: Binding(get: { shelfToDelete != nil }, set: { if !$0 { shelfToDelete = nil } }),
                             titleVisibility: .visible, presenting: shelfToDelete) { shelf in
@@ -135,9 +135,9 @@ struct LibraryView: View {
                 }
             }
         } message: { _ in
-            Text("Books on this shelf stay in your library.")
+            Text("Series on this shelf stay in your library.")
         }
-        .confirmationDialog("Remove book?", isPresented: Binding(get: { bookToDelete != nil }, set: { if !$0 { bookToDelete = nil } }),
+        .confirmationDialog("Remove series?", isPresented: Binding(get: { bookToDelete != nil }, set: { if !$0 { bookToDelete = nil } }),
                             titleVisibility: .visible, presenting: bookToDelete) { book in
             if downloads.usage(for: book).chapters > 0 {
                 Button("Remove and Delete Downloads", role: .destructive) { removeBook(book, deletingDownloads: true) }
@@ -174,7 +174,7 @@ struct LibraryView: View {
                 book.title.lowercased().contains(trimmed)
                     || book.authors.contains { $0.lowercased().contains(trimmed) }
                     || book.subjects.contains { $0.lowercased().contains(trimmed) }
-                    || (book.isbn?.contains(trimmed) ?? false)
+                    || (book.series?.sourceName.lowercased().contains(trimmed) ?? false)
             }
         }
         switch sort {
@@ -316,9 +316,6 @@ struct LibraryView: View {
             }
             Section {
                 Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus.rectangle.on.rectangle") }
-                if library.books.isEmpty {
-                    Button { library.loadSamples() } label: { Label("Load Sample Library", systemImage: "sparkles") }
-                }
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
@@ -631,15 +628,8 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
             }
-            VStack(spacing: 12) {
-                Button { onSearch() } label: { Label("Search your sources", systemImage: "magnifyingglass") }
-                    .buttonStyle(PrimaryButtonStyle())
-                Button {
-                    Haptics.soft()
-                    withAnimation(Theme.spring) { library.loadSamples() }
-                } label: { Label("Explore a sample library", systemImage: "sparkles") }
-                    .buttonStyle(SecondaryButtonStyle())
-            }
+            Button { onSearch() } label: { Label("Search your sources", systemImage: "magnifyingglass") }
+                .buttonStyle(PrimaryButtonStyle())
             .padding(.horizontal, 12)
         }
         .frame(maxWidth: .infinity)
@@ -787,7 +777,7 @@ struct BookRow: View {
                     if let unread = book.series?.unreadCount, unread > 0 {
                         UnreadBadge(count: unread, label: "unread")
                     }
-                    if book.status == .reading, book.pageCount != nil || book.isSeries {
+                    if book.status == .reading {
                         Text("\(Int(book.progress * 100))%")
                             .font(Theme.ui(12, .bold))
                             .foregroundStyle(book.tint)

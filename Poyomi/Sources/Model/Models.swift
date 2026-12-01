@@ -68,14 +68,6 @@ struct ReadingSession: Codable, Identifiable, Hashable {
     var pages: Int { max(0, endPage - startPage) }
 }
 
-struct BookNote: Codable, Identifiable, Hashable {
-    var id = UUID()
-    var text: String
-    var page: Int?
-    var isQuote: Bool
-    var date = Date()
-}
-
 struct Shelf: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
@@ -89,30 +81,28 @@ struct Shelf: Codable, Identifiable, Hashable {
                           "mountain.2.fill", "graduationcap.fill", "wand.and.stars"]
 }
 
-// MARK: - Book
+// MARK: - Library entry
 
+/// A series in the library. The type keeps its historical name; since Poyomi became a comics reader every entry
+/// follows a series on a source (`series`), and entries without one are dropped when the library loads.
+/// Fields from the book-tracking days (page counts, ISBNs, notes) are gone; old files still decode because
+/// unknown keys are ignored.
 struct Book: Codable, Identifiable, Hashable {
     var id = UUID()
     var title: String
     var authors: [String]
-    var isbn: String?
-    var openLibraryKey: String?
-    var pageCount: Int?
-    var publishYear: Int?
-    var publisher: String?
     var subjects: [String] = []
     var summary: String?
     var coverFile: String?
     var coverTint: RGB?
     var coverHue: Double
     var status: ReadingStatus
-    var currentPage: Int = 0
     var rating: Int = 0
     var isFavorite = false
     var dateAdded = Date()
     var dateStarted: Date?
     var dateFinished: Date?
-    var notes: [BookNote] = []
+    /// One session per finished chapter (pages = the chapter's page count).
     var sessions: [ReadingSession] = []
     var shelfIDs: [UUID] = []
     /// Set for manga / manhwa / manhua followed through an Aidoku source.
@@ -131,25 +121,15 @@ struct Book: Codable, Identifiable, Hashable {
     }
 
     var authorLine: String {
-        authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
+        authors.isEmpty ? (series?.sourceName ?? "Unknown author") : authors.joined(separator: ", ")
     }
 
     var isSeries: Bool { series != nil }
 
     var progress: Double {
         if status == .finished { return 1 }
-        if let series {
-            guard series.chapterCount > 0 else { return 0 }
-            return min(1, Double(series.readChapters.count) / Double(series.chapterCount))
-        }
-        guard let total = pageCount, total > 0 else { return 0 }
-        return min(1, max(0, Double(currentPage) / Double(total)))
-    }
-
-    var pagesRemaining: Int? {
-        if series != nil { return nil }
-        guard let total = pageCount else { return nil }
-        return max(0, total - currentPage)
+        guard let series, series.chapterCount > 0 else { return 0 }
+        return min(1, Double(series.readChapters.count) / Double(series.chapterCount))
     }
 
     var tint: Color {
@@ -163,14 +143,12 @@ struct Book: Codable, Identifiable, Hashable {
 
     var totalReadingTime: TimeInterval { sessions.reduce(0) { $0 + $1.duration } }
 
-    /// Average pages per minute across timed sessions, used to estimate time left.
+    /// Average time per finished chapter, used to estimate how long the rest of the series takes.
     var minutesRemainingEstimate: Int? {
-        let timed = sessions.filter { $0.duration > 60 && $0.pages > 0 }
-        guard let remaining = pagesRemaining, remaining > 0, !timed.isEmpty else { return nil }
-        let pages = timed.reduce(0) { $0 + $1.pages }
-        let minutes = timed.reduce(0) { $0 + $1.duration } / 60
-        guard pages > 0 else { return nil }
-        return Int((Double(remaining) * minutes / Double(pages)).rounded())
+        let timed = sessions.filter { $0.duration > 30 }
+        guard let unread = series?.unreadCount, unread > 0, timed.count >= 2 else { return nil }
+        let perChapter = timed.reduce(0) { $0 + $1.duration } / Double(timed.count) / 60
+        return Int((Double(unread) * perChapter).rounded())
     }
 }
 

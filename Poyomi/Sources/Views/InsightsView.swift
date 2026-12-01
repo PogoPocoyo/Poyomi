@@ -10,9 +10,9 @@ struct InsightsView: View {
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
 
     var body: some View {
-        let finished = library.finishedBooks(in: year)
+        let finished = library.finishedSeries(in: year)
         let sessions = library.sessions(in: year)
-        let pages = sessions.reduce(0) { $0 + $1.pages }
+        let chapters = sessions.count
         let minutes = Int(sessions.reduce(0) { $0 + $1.duration } / 60)
         let rated = finished.filter { $0.rating > 0 }
         let averageRating = rated.isEmpty ? 0 : Double(rated.reduce(0) { $0 + $1.rating }) / Double(rated.count)
@@ -23,7 +23,7 @@ struct InsightsView: View {
                 goalCard(finishedCount: finished.count)
                     .staggered(0)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-                    StatTile(symbol: "book.pages.fill", value: pages.formatted(), label: "pages read", tint: Theme.amber)
+                    StatTile(symbol: "book.pages.fill", value: chapters.formatted(), label: "chapters read", tint: Theme.amber)
                         .staggered(1)
                     StatTile(symbol: "clock.fill", value: Format.duration(Double(minutes) * 60), label: "time reading", tint: Theme.mist)
                         .staggered(2)
@@ -40,8 +40,8 @@ struct InsightsView: View {
                     finishedShelf(finished)
                         .staggered(7)
                 }
-                if !library.topAuthors().isEmpty {
-                    topAuthors
+                if !library.topSources().isEmpty {
+                    topSources
                         .staggered(8)
                 }
                 settingsLink
@@ -61,7 +61,7 @@ struct InsightsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Your year in books")
+            Text("Your reading year")
                 .font(Theme.ui(13, .bold))
                 .textCase(.uppercase)
                 .tracking(1.6)
@@ -132,7 +132,7 @@ struct InsightsView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(String(year)) goal").sectionTitle()
-                Text(remaining == 0 ? "Goal reached. Keep going!" : "\(remaining) \(remaining == 1 ? "book" : "books") to go")
+                Text(remaining == 0 ? "Goal reached. Keep going!" : "\(remaining) series to finish")
                     .font(Theme.display(20, .semibold))
                     .foregroundStyle(Theme.paper)
                     .fixedSize(horizontal: false, vertical: true)
@@ -159,8 +159,8 @@ struct InsightsView: View {
         let expected = Double(goal) * Double(dayOfYear) / 365
         let delta = Double(finished) - expected
         if abs(delta) < 0.5 { return "Right on pace" }
-        let books = Int(abs(delta).rounded())
-        return delta > 0 ? "\(books) ahead of pace" : "\(books) behind pace"
+        let count = Int(abs(delta).rounded())
+        return delta > 0 ? "\(count) ahead of pace" : "\(count) behind pace"
     }
 
     private func goalStepper(_ symbol: String, delta: Int) -> some View {
@@ -183,14 +183,14 @@ struct InsightsView: View {
     // MARK: Chart
 
     private var monthlyChart: some View {
-        let data = library.pagesByMonth(in: year)
-        let best = data.max { $0.pages < $1.pages }
+        let data = library.chaptersByMonth(in: year)
+        let best = data.max { $0.chapters < $1.chapters }
         let currentMonth = Calendar.current.component(.month, from: Date())
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Pages by month").sectionTitle()
+                Text("Chapters by month").sectionTitle()
                 Spacer()
-                if let best, best.pages > 0 {
+                if let best, best.chapters > 0 {
                     Text("Best: \(Calendar.current.shortMonthSymbols[best.month - 1])")
                         .font(Theme.ui(13, .semibold))
                         .foregroundStyle(Theme.amber)
@@ -198,7 +198,7 @@ struct InsightsView: View {
             }
             Chart(data) { item in
                 BarMark(x: .value("Month", item.label + String(repeating: "\u{200B}", count: item.month)),
-                        y: .value("Pages", chartRevealed ? item.pages : 0),
+                        y: .value("Chapters", chartRevealed ? item.chapters : 0),
                         width: .ratio(0.62))
                     .cornerRadius(5)
                     .foregroundStyle(
@@ -281,20 +281,20 @@ struct InsightsView: View {
         .card()
     }
 
-    private var topAuthors: some View {
+    private var topSources: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Most-shelved authors").sectionTitle()
-            ForEach(Array(library.topAuthors().enumerated()), id: \.offset) { index, author in
+            Text("Most-read sources").sectionTitle()
+            ForEach(Array(library.topSources().enumerated()), id: \.offset) { index, source in
                 HStack(spacing: 12) {
                     Text("\(index + 1)")
                         .font(Theme.display(18, .bold))
                         .foregroundStyle(index == 0 ? Theme.amber : Theme.tertiaryText)
                         .frame(width: 22)
-                    Text(author.name)
+                    Text(source.name)
                         .font(Theme.ui(15, .medium))
                         .foregroundStyle(Theme.paper)
                     Spacer()
-                    Text("\(author.count) \(author.count == 1 ? "book" : "books")")
+                    Text("\(source.chapters) \(source.chapters == 1 ? "chapter" : "chapters")")
                         .font(Theme.ui(13))
                         .foregroundStyle(Theme.secondaryText)
                 }

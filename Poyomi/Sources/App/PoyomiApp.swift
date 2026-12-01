@@ -13,7 +13,7 @@ struct PoyomiApp: App {
         let arguments = ProcessInfo.processInfo.arguments
         let demo = arguments.contains("-PoyomiDemo")
         let store = LibraryStore(fileName: demo ? "library-demo.json" : "library.json")
-        if demo && store.books.isEmpty { store.loadSamples() }
+        if demo && store.books.isEmpty { store.loadDemoLibrary() }
         _library = State(initialValue: store)
         let sourceManager = SourceManager()
         _sources = State(initialValue: sourceManager)

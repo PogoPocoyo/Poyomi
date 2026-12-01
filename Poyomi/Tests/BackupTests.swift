@@ -40,20 +40,14 @@ final class LibraryMergeTests: XCTestCase {
         XCTAssertEqual(merged.series?.readChapters, ["1", "2", "3"])
     }
 
-    func testSessionsAndNotesAreNotDuplicated() {
-        var existing = seriesBook(read: [], activity: t0)
-        let shared = BookNote(text: "Shared", isQuote: false, date: t0)
-        existing.notes = [shared]
+    func testSessionsAreNotDuplicated() {
+        let existing = seriesBook(read: [], activity: t0)
         var incoming = existing
-        incoming.sessions.append(ReadingSession(date: t0.addingTimeInterval(60), startPage: 10, endPage: 20, duration: 30))
-        incoming.notes.append(BookNote(text: "New", isQuote: true, date: t0.addingTimeInterval(60)))
-        incoming.currentPage = 20
+        incoming.sessions.append(ReadingSession(date: t0.addingTimeInterval(60), startPage: 0, endPage: 20, duration: 30))
 
         let merged = LibraryMerge.merged(existing: existing, incoming: incoming)
-        XCTAssertEqual(merged.sessions.count, 2)
-        XCTAssertEqual(Set(merged.sessions.map(\.id)).count, 2)
-        XCTAssertEqual(merged.notes.map(\.text), ["New", "Shared"])
-        XCTAssertEqual(merged.currentPage, 20)
+        XCTAssertEqual(merged.sessions.count, existing.sessions.count + 1)
+        XCTAssertEqual(Set(merged.sessions.map(\.id)).count, merged.sessions.count)
 
         // Merging the same data again changes nothing.
         XCTAssertEqual(LibraryMerge.merged(existing: merged, incoming: incoming), merged)
@@ -150,9 +144,9 @@ final class LibraryMergeTests: XCTestCase {
 
     func testImportSummary() {
         let result = BackupImportResult(added: 3, updated: 2, repositories: [], sources: [])
-        XCTAssertEqual(result.summary(reinstalling: 4), "Added 3 books, updated 2, reinstalling 4 sources.")
+        XCTAssertEqual(result.summary(reinstalling: 4), "Added 3 series, updated 2, reinstalling 4 sources.")
         XCTAssertEqual(BackupImportResult(added: 0, updated: 1, repositories: [], sources: []).summary(reinstalling: 0),
-                       "Updated 1 book.")
+                       "Updated 1 series.")
         XCTAssertEqual(BackupImportResult(added: 0, updated: 0, repositories: [], sources: []).summary(reinstalling: 0),
                        "Everything in that backup is already in your library.")
     }
@@ -261,7 +255,11 @@ final class LibraryImportTests: XCTestCase {
         link.readChapters = ["c1"]
         theirs.series = link
         let source = BackupSource(repository: "repo", sourceID: "s", key: "repo#s", name: "S", version: 1)
-        let backup = LibraryBackup(library: LibrarySnapshot(books: [theirs, Book(title: "Other", authors: [])], shelves: [], yearlyGoal: 3),
+        var other = Book(title: "Other", authors: [])
+        other.series = SeriesLink(sourceKey: "repo#s", sourceName: "S", manga: SourceManga(key: "o", title: "Other"))
+        // A plain book from the book-tracking days: imports skip it.
+        let plainBook = Book(title: "A Novel", authors: ["Someone"])
+        let backup = LibraryBackup(library: LibrarySnapshot(books: [theirs, other, plainBook], shelves: [], yearlyGoal: 3),
                                    covers: [:], repositories: ["repo"], sources: [source])
 
         let result = try store.importBackup(JSONEncoder.poyomi.encode(backup))
@@ -269,6 +267,7 @@ final class LibraryImportTests: XCTestCase {
         XCTAssertEqual(result.updated, 1)
         XCTAssertEqual(result.sources, [source])
         XCTAssertEqual(store.books.count, 2)
+        XCTAssertNil(store.book(plainBook.id))
         XCTAssertEqual(store.book(mine.id)?.series?.readChapters, ["c1"])
         XCTAssertEqual(store.book(mine.id)?.status, .reading)
         // Writes now and cancels the delayed save, so tearDown's cleanup isn't undone by a late write.
