@@ -30,8 +30,8 @@ shot 02-desk 5 -PoyomiDemo -PoyomiTab desk
 shot 03-insights 5 -PoyomiDemo -PoyomiTab insights
 shot 04-detail 5 -PoyomiDemo -PoyomiOpenBook 3
 shot 05-detail-reading 5 -PoyomiDemo -PoyomiOpenBook 0
-# The search sheet on its Books tab (Open Library).
-shot 06-add-search 9 -PoyomiDemo -PoyomiAdd -PoyomiSearch "earthsea"
+# The search sheet before typing: recent searches or suggestions, and which sources it covers.
+shot 06-search-idle 40 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet
 shot 07-discover-empty 4 -PoyomiDemo -PoyomiTab discover
 # Real Aidoku sources through the Rust engine (live sites). Discover opens on each source's home page. Installed in the order a user might add them, so later
 # launches run with several sources installed and exercise switching between them.
@@ -48,7 +48,7 @@ shot 15-updates 5 -PoyomiDemo -PoyomiOpenUpdates
 shot 16-global-search 60 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiGlobalSearch "one piece"
 # Settings page: reader defaults, library, updates, storage, sources, backup and about.
 shot 17-settings 5 -PoyomiDemo -PoyomiOpenSettings
-# The tab bar's search sheet on its Sources tab, searching every installed source (MangaDex installed above).
+# The tab bar's search sheet searching every installed source (MangaDex installed above); one row per title.
 shot 18-search-sheet 60 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet "frieren"
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).

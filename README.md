@@ -10,7 +10,7 @@ A personal library for iPhone and iPad — books, manga, manhwa and manhua in on
 - **Manga, manhwa & manhua via Aidoku sources**: install Aidoku-compatible `.aix` sources from community repositories (or add your own repository URL), browse their listings, search, open series, add them to your library and read. Runs real Aidoku packages in a Rust/Wasm engine (`engine/`).
 - **Source home pages**: sources that provide one (Comix, Weeb Central, MangaDex…) open on their own home page in Discover — featured carousels, latest-chapter lists, rows with "See all", ranked lists, banners and filter shortcuts — with the source's listings as tabs beside it.
 - **Reader**: vertical webtoon scroll, or paged right-to-left / left-to-right with pinch and double-tap zoom. Controls hide automatically, there's a page scrubber and chapter skipping, and pages load in priority order around your position. Finished chapters count as reading sessions, so stats and streaks include comics.
-- **Add books** three ways: search the free [Open Library](https://openlibrary.org) catalogue by title, author or ISBN; scan the ISBN barcode with the camera; or enter the details yourself with a cover photo. Books without artwork get a cover designed from their title.
+- **One search for every source**: the tab bar's search button searches all installed sources at once. A title found on several sources is one row; tap it and pick the source to read from.
 - **Book page**: a cover you can tilt in 3D with a sliding glare, a backdrop tinted from the cover's colours, status switcher, progress ring, rating, description, subjects, shelves, notes and quotes, and a reading log.
 - **Reading desk**: a carousel of what you're reading with 3D page-flip scrolling, quick page logging, a 7-day activity chart, your streak and an "Up next" row.
 - **Reading sessions**: a full-screen timer that keeps the screen awake and estimates time left from your own pace.
@@ -67,9 +67,7 @@ Bundle identifier: `com.pogopocoyo.poyomi`.
 | `-PoyomiDemo` | Use a separate demo library seeded with sample books |
 | `-PoyomiTab library\|discover\|desk\|insights` | Start on a tab |
 | `-PoyomiOpenBook N` | Open the Nth book |
-| `-PoyomiAdd` | Open the search sheet on its Books tab |
-| `-PoyomiSearch "query"` | With `-PoyomiAdd`, prefill the book search |
-| `-PoyomiSearchSheet ["query"]` | Open the search sheet on its Sources tab, optionally searching (after `-PoyomiInstallSource`, once installed) |
+| `-PoyomiSearchSheet ["query"]` | Open the search sheet, optionally searching (after `-PoyomiInstallSource`, once installed) |
 | `-PoyomiInstallSource multi.mangadex` | Install a source from the default repositories and select it |
 | `-PoyomiListingIndex N` | With the above, use the source's Nth listing |
 | `-PoyomiOpenFirstSeries` | With the above, open the first series in that listing |

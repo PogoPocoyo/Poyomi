@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The pushed "Search everywhere" screen (Discover's "Search in all sources" row, a series' "Find on another source").
-/// The tab bar's search sheet shows the same `GlobalSearchResults` under its own field.
+/// The pushed "Search everywhere" screen, reached only through the `-PoyomiGlobalSearch` launch argument. The tab bar's
+/// search sheet shows the same `GlobalSearchResults` under its own field.
 struct GlobalSearchView: View {
     @Environment(SourceManager.self) private var sources
     @State private var model = GlobalSearchModel()
@@ -17,14 +17,13 @@ struct GlobalSearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 ScreenHeader(eyebrow: "All sources", title: "Search everywhere", tint: Theme.ember)
-                    .padding(.horizontal, 20)
-                SearchField(prompt: "Search all sources", text: $query, tint: Theme.ember, isLoading: model.isSearching,
+                SearchField(prompt: "Search your sources", text: $query, tint: Theme.ember, isLoading: model.isSearching,
                             focus: $searchFocused, onSubmit: { model.submit(query, sources: sources) },
                             onClear: { searchFocused = true })
-                    .padding(.horizontal, 20)
-                GlobalSearchResults(model: model, query: $query)
+                GlobalSearchResults(model: model, query: $query, onResultTap: { searchFocused = false })
                     .padding(.top, 8)
             }
+            .padding(.horizontal, 20)
             .padding(.bottom, 60)
         }
         .scrollIndicators(.hidden)
@@ -41,14 +40,17 @@ struct GlobalSearchView: View {
     }
 }
 
-/// Everything below a global search field: recent searches and library shortcuts while idle, then the user's own
-/// matching books and one row of covers per source, filled in as each source answers. Owns the search lifecycle:
-/// runs on appear, pauses on disappear (freeing the engine for the screen on top), follows `query` as it changes.
+/// Everything below a global search field: recent searches or suggestions while idle, then one row per title, with the
+/// same title from several sources merged into one row. Rows fill in as each source answers. Owns the search
+/// lifecycle: runs on appear, pauses on disappear (freeing the engine for the screen on top), follows `query` as it
+/// changes. The host supplies the 20pt side margins.
 struct GlobalSearchResults: View {
     let model: GlobalSearchModel
     @Binding var query: String
     /// Opens a series or book. Nil pushes onto the app's navigation stack through the router.
     var onOpen: ((Route) -> Void)?
+    /// Called when a row is tapped, so the host can drop the keyboard.
+    var onResultTap: () -> Void = {}
 
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
@@ -59,44 +61,50 @@ struct GlobalSearchResults: View {
     /// The source whose bot check the website sheet is open for, retried when the sheet closes.
     @State private var websiteSourceKey: String?
     @State private var showManager = false
-    /// Section order once every source answered: results first, then failures. Kept until the query changes, so a
-    /// retried source doesn't jump back to its install position mid-scroll.
-    @State private var settledOrder: [String] = []
-    @State private var settledQuery = ""
+    /// A row found on several sources whose source picker is open.
+    @State private var picking: MergedResult?
 
     private var searched: [InstalledSource] { model.searchedSources(sources) }
+
+    private var isIdle: Bool { model.query.isEmpty }
 
     var body: some View {
         // A stable container, so appearing and disappearing track the screen rather than each state's branch.
         VStack(alignment: .leading, spacing: 0) { content }
+            .animation(reduceMotion ? Theme.fade : .spring(response: 0.45, dampingFraction: 0.85), value: isIdle)
             .onAppear {
                 // Also resumes the sources interrupted when a page was pushed on top.
                 model.run(query: query, sources: sources)
             }
             .onDisappear { model.suspend() }
             .onChange(of: query) { _, text in model.schedule(query: text, sources: sources) }
-            .onChange(of: model.query) { _, _ in
-                settledOrder = []
-                settledQuery = ""
-            }
-            .onChange(of: model.states) { _, _ in settleOrderIfDone() }
             .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url }),
                    onDismiss: { retryChallenged() }) { item in
                 SourceWebsiteView(url: item.url)
             }
             .sheet(isPresented: $showManager) { SourceManagerView() }
+            .confirmationDialog(picking?.title ?? "",
+                                isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
+                                titleVisibility: .visible, presenting: picking) { result in
+                ForEach(result.entries, id: \.source.key) { entry in
+                    Button(pickerLabel(entry)) { openEntry(entry) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Choose a source")
+            }
     }
 
     @ViewBuilder
     private var content: some View {
         if searched.isEmpty {
             noSources
-        } else if model.query.isEmpty {
+        } else if isIdle {
             idle
-                .padding(.horizontal, 20)
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 12)))
         } else {
             results
+                .transition(.opacity)
         }
     }
 
@@ -123,31 +131,36 @@ struct GlobalSearchResults: View {
                 .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 28)
+        // The host already adds 20pt.
+        .padding(.horizontal, 8)
         .padding(.vertical, 40)
     }
 
     private var recents: [String] { AppSettings.recentSourceSearches(from: recentsRaw) }
 
-    private var librarySeries: [Book] { Array(library.books.filter(\.isSeries).prefix(10)) }
+    /// Titles of the user's own series, offered while there are no recent searches.
+    private var suggestions: [String] {
+        var seen = Set<String>()
+        let titles = library.books.filter(\.isSeries).map(\.title).filter { seen.insert($0).inserted }
+        return Array(titles.prefix(8))
+    }
 
     private var idle: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            if recents.isEmpty {
+        VStack(alignment: .leading, spacing: 22) {
+            if !recents.isEmpty {
+                recentSection
+                    .staggered(0)
+            } else if !suggestions.isEmpty {
+                suggestionSection
+                    .staggered(0)
+            } else {
                 Text("Type a title to search every source at once.")
                     .font(Theme.ui(15))
                     .foregroundStyle(Theme.secondaryText)
                     .staggered(0)
-            } else {
-                recentSection
-                    .staggered(0)
-            }
-            if !librarySeries.isEmpty {
-                librarySection
-                    .staggered(1)
             }
             sourcesFooter
-                .staggered(2)
+                .staggered(1)
         }
     }
 
@@ -185,260 +198,186 @@ struct GlobalSearchResults: View {
         }
     }
 
-    /// The user's series, one tap from looking for them on another source.
-    private var librarySection: some View {
+    private var suggestionSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("From your library").sectionTitle()
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(librarySeries) { book in
-                        Button {
-                            Haptics.select()
-                            search(book.title)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                CoverView(book: book, cornerRadius: 8)
-                                Text(book.title)
-                                    .font(Theme.display(13, .semibold))
-                                    .foregroundStyle(Theme.paper)
-                                    .lineLimit(2, reservesSpace: true)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            .frame(width: Theme.coverRowWidth, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PressableStyle(scale: 0.93))
-                        .accessibilityHint("Searches all sources for this title")
+            Text("Try searching").sectionTitle()
+            FlowLayout(spacing: 8) {
+                ForEach(suggestions, id: \.self) { suggestion in
+                    Button {
+                        Haptics.select()
+                        search(suggestion)
+                    } label: {
+                        TagChip(text: suggestion, symbol: "sparkle", tint: Theme.paper)
                     }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .accessibilityHint("Searches every source for this title")
                 }
-                .scrollTargetLayout()
-                .padding(.vertical, 4)
             }
-            .contentMargins(.horizontal, 20, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollIndicators(.hidden)
-            .scrollClipDisabled()
-            .padding(.horizontal, -20)
         }
     }
 
     private var sourcesFooter: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: -6) {
+        HStack(spacing: 8) {
+            HStack(spacing: -5) {
                 ForEach(searched.prefix(4)) { source in
-                    SourceIcon(url: source.iconURL, name: source.name, size: 20)
+                    SourceIcon(url: source.iconURL, name: source.name, size: 16)
                 }
             }
             .accessibilityHidden(true)
-            Text("Searching \(names(searched))")
-                .font(Theme.ui(12))
-                .foregroundStyle(Theme.secondaryText)
+            Text("Results from \(names(searched)).")
                 .lineLimit(2)
         }
+        .font(Theme.ui(12))
+        .foregroundStyle(Theme.tertiaryText)
     }
 
     // MARK: Results
 
-    /// Sources shown as sections: every source that didn't come back empty, in the settled order when there is one.
-    private var sections: [InstalledSource] {
-        let visible = searched.filter { model.states[$0.key] != .empty }
-        guard settledQuery == model.query, !settledOrder.isEmpty else { return visible }
-        return visible.enumerated().sorted { a, b in
-            let left = settledOrder.firstIndex(of: a.element.key) ?? Int.max
-            let right = settledOrder.firstIndex(of: b.element.key) ?? Int.max
-            return left == right ? a.offset < b.offset : left < right
-        }.map { $0.element }
+    /// Every source's results so far, merged into one row per title.
+    private var merged: [MergedResult] {
+        let perSource = searched.compactMap { source -> (InstalledSource, [SourceManga])? in
+            guard case .results(let entries)? = model.states[source.key] else { return nil }
+            return (source, entries)
+        }
+        return SearchMerge.merge(perSource, query: model.query)
     }
+
+    /// Sources still answering. No state yet means the search is about to start (or restart after returning here).
+    private var pendingSources: [InstalledSource] {
+        searched.filter { (model.states[$0.key] ?? .searching) == .searching }
+    }
+
+    private var problemSources: [InstalledSource] { searched.filter { model.states[$0.key]?.needsRetry == true } }
 
     private var emptySources: [InstalledSource] { searched.filter { model.states[$0.key] == .empty } }
 
-    private var libraryMatches: [Book] {
-        Array(library.books.filter { $0.title.localizedCaseInsensitiveContains(model.query) }.prefix(10))
-    }
-
+    @ViewBuilder
     private var results: some View {
-        let shown = sections
-        return LazyVStack(alignment: .leading, spacing: 26) {
-            if !libraryMatches.isEmpty {
-                libraryStrip
-            }
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, source in
-                section(source)
-                    .staggered(index, delayStep: 0.03)
-            }
-            if !emptySources.isEmpty {
-                Text("No matches in \(names(emptySources))")
-                    .font(Theme.ui(13))
-                    .foregroundStyle(Theme.tertiaryText)
-                    .padding(.horizontal, 20)
-                    .transition(.opacity)
-            }
-        }
-        .padding(.top, 4)
-        .animation(reduceMotion ? Theme.fade : Theme.spring, value: shown.map(\.key))
-        .animation(Theme.fade, value: emptySources.count)
-    }
-
-    /// Books you already own whose title matches, found locally and instantly.
-    private var libraryStrip: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "books.vertical.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.amber)
-                    .frame(width: 26, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.amber.opacity(0.14)))
-                Text("In your library")
-                    .font(Theme.ui(16, .bold))
-                    .foregroundStyle(Theme.paper)
-            }
-            .padding(.horizontal, 20)
-            coverRow {
-                ForEach(libraryMatches) { book in
-                    Button { open(.book(book.id)) } label: {
-                        VStack(alignment: .leading, spacing: 7) {
-                            CoverView(book: book, cornerRadius: 8)
-                            Text(book.title)
-                                .font(Theme.display(13, .semibold))
-                                .foregroundStyle(Theme.paper)
-                                .lineLimit(2, reservesSpace: true)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .frame(width: Theme.coverRowWidth, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.93))
+        let rows = merged
+        let pending = pendingSources
+        let problems = problemSources
+        let empty = emptySources
+        if rows.isEmpty && !pending.isEmpty {
+            VStack(spacing: 14) {
+                ForEach(0..<5, id: \.self) { index in
+                    SkeletonRow().staggered(index, delayStep: 0.06)
                 }
             }
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                if !rows.isEmpty {
+                    rowList(rows)
+                } else if problems.isEmpty {
+                    nothingFound
+                }
+                if !pending.isEmpty {
+                    stillSearching(pending)
+                }
+                ForEach(problems) { source in
+                    problemCard(source)
+                        .transition(.opacity)
+                }
+                if !empty.isEmpty {
+                    Text("No matches in \(names(empty))")
+                        .font(Theme.ui(13))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .multilineTextAlignment(rows.isEmpty ? .center : .leading)
+                        .frame(maxWidth: .infinity, alignment: rows.isEmpty ? .center : .leading)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? Theme.fade : Theme.spring, value: rows.map(\.id))
+            .animation(Theme.fade, value: pending.count)
+            .animation(Theme.fade, value: problems.map(\.key))
         }
     }
 
-    private func section(_ source: InstalledSource) -> some View {
-        // No state yet means the search is about to start (or restart after returning to this screen).
-        let state = model.states[source.key] ?? .searching
-        return VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(source, state: state)
-                .padding(.horizontal, 20)
-
-            switch state {
-            case .searching:
-                placeholderRow
-            case .results(let entries):
-                resultsRow(source, entries: entries)
-            case .empty:
-                EmptyView()
-            case .failed(let text):
-                problem(SourceError.userMessage(forText: text).title, symbol: "exclamationmark.triangle", source: source, site: nil)
-            case .challenge(let site):
-                problem("Wants a quick browser check", symbol: "checkmark.shield", source: source, site: site)
+    private func rowList(_ rows: [MergedResult]) -> some View {
+        LazyVStack(spacing: 12) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, result in
+                Button {
+                    select(result)
+                } label: {
+                    SourceResultRow(result: result, inLibrary: isInLibrary(result))
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .staggered(index, delayStep: 0.035)
+                .accessibilityHint(result.entries.count > 1 ? "Choose a source to open" : "Opens this series")
             }
         }
-        .animation(.easeOut(duration: 0.25), value: state)
     }
 
-    @ViewBuilder
-    private func sectionHeader(_ source: InstalledSource, state: GlobalSearchModel.SourceState) -> some View {
-        let title = HStack(spacing: 10) {
-            SourceIcon(url: source.iconURL, name: source.name, size: 26)
-            Text(source.name)
-                .font(Theme.ui(16, .bold))
-                .foregroundStyle(Theme.paper)
-                .lineLimit(1)
+    private func stillSearching(_ pending: [InstalledSource]) -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(Theme.amber)
+            Text("Still searching \(names(pending))…")
+                .lineLimit(2)
         }
-        if case .results(let entries) = state {
-            // The whole row opens every result from this source, page after page.
+        .font(Theme.ui(12, .medium))
+        .foregroundStyle(Theme.tertiaryText)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity)
+    }
+
+    private var nothingFound: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Theme.tertiaryText)
+            Text("Nothing found")
+                .font(Theme.display(20, .semibold))
+                .foregroundStyle(Theme.paper)
+            Text("Try another title or check your sources.")
+                .font(Theme.ui(15))
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
             Button {
                 Haptics.tap()
-                AppSettings.rememberSourceSearch(model.query)
-                let route = SourceResultsRoute(sourceKey: source.key, title: "“\(model.query)”", kind: .search(model.query))
-                open(.sourceResults(route))
-            } label: {
-                HStack(spacing: 10) {
-                    title
-                    Text("\(entries.count) results")
-                        .font(Theme.ui(13, .medium))
-                        .foregroundStyle(Theme.secondaryText)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 3) {
-                        Text("See all")
-                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
-                    }
-                    .font(Theme.ui(14, .semibold))
-                    .foregroundStyle(Theme.amber)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle(scale: 0.98))
-            .accessibilityLabel("\(source.name), \(entries.count) results")
-            .accessibilityHint("Shows all results from this source")
-        } else {
-            HStack(spacing: 10) {
-                title
-                Spacer(minLength: 8)
-                if state == .searching {
-                    ProgressView().tint(Theme.amber).controlSize(.small)
-                }
-            }
-            .frame(minHeight: 44)
+                showManager = true
+            } label: { Label("Manage sources", systemImage: "puzzlepiece.extension") }
+                .buttonStyle(SecondaryButtonStyle())
+                .frame(width: 220)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 50)
+        .padding(.bottom, 8)
     }
 
-    /// A horizontal cover row that snaps to covers and lines up with the 20pt page margins.
-    private func coverRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let items = content()
-        return ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: 14) {
-                items
-            }
-            .scrollTargetLayout()
+    private func problemCard(_ source: InstalledSource) -> some View {
+        var site: URL?
+        var message = "Search failed"
+        switch model.states[source.key] {
+        case .challenge(let url)?:
+            site = url
+            message = "Wants a quick browser check"
+        case .failed(let text)?:
+            message = SourceError.userMessage(forText: text).title
+        default:
+            break
         }
-        .contentMargins(.horizontal, 20, for: .scrollContent)
-        .scrollTargetBehavior(.viewAligned)
-        .scrollIndicators(.hidden)
+        return problem(message, symbol: site == nil ? "exclamationmark.triangle" : "checkmark.shield", source: source, site: site)
     }
 
-    private var placeholderRow: some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 14) {
-                ForEach(0..<4, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.05))
-                        .frame(width: GlobalSearchTile.width, height: GlobalSearchTile.width * 1.5)
-                        .overlay(ShimmerOverlay().clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
-                }
-            }
-        }
-        .contentMargins(.horizontal, 20, for: .scrollContent)
-        .scrollDisabled(true)
-        .scrollIndicators(.hidden)
-    }
-
-    private func resultsRow(_ source: InstalledSource, entries: [SourceManga]) -> some View {
-        coverRow {
-            ForEach(entries) { manga in
-                Button { open(.series(SeriesRoute(sourceKey: source.key, manga: manga))) } label: {
-                    GlobalSearchTile(sourceKey: source.key, manga: manga,
-                                     inLibrary: library.book(forSeries: source.key, mangaKey: manga.key) != nil)
-                }
-                .buttonStyle(PressableStyle(scale: 0.93))
-            }
-        }
-    }
-
-    /// One compact row per failed source, so failures don't outweigh the results around them.
+    /// One compact card per failed source, so failures don't outweigh the results above them.
     private func problem(_ text: String, symbol: String, source: InstalledSource, site: URL?) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.ember)
-            Text(text)
-                .font(Theme.ui(13))
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.name)
+                    .font(Theme.ui(14, .semibold))
+                    .foregroundStyle(Theme.paper)
+                    .lineLimit(1)
+                Text(text)
+                    .font(Theme.ui(13))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let site {
                 Button {
                     websiteSourceKey = source.key
@@ -472,15 +411,47 @@ struct GlobalSearchResults: View {
         }
         .padding(.vertical, -4)
         .card(padding: 12, radius: Theme.Radius.row)
-        .padding(.horizontal, 20)
     }
 
     // MARK: Actions
 
-    /// Searches right away (no debounce) for a tapped recent search or library title.
+    /// Searches right away (no debounce) for a tapped recent search or suggestion.
     private func search(_ text: String) {
         query = text
         model.submit(text, sources: sources)
+    }
+
+    private func libraryBook(_ entry: MergedResult.Entry) -> Book? {
+        library.book(forSeries: entry.source.key, mangaKey: entry.manga.key)
+    }
+
+    private func isInLibrary(_ result: MergedResult) -> Bool {
+        result.entries.contains { libraryBook($0) != nil }
+    }
+
+    private func pickerLabel(_ entry: MergedResult.Entry) -> String {
+        libraryBook(entry) == nil ? entry.source.name : "\(entry.source.name) · In library"
+    }
+
+    /// One source opens straight away; several ask which one first.
+    private func select(_ result: MergedResult) {
+        Haptics.tap()
+        onResultTap()
+        if result.entries.count == 1, let entry = result.entries.first {
+            openEntry(entry)
+        } else {
+            picking = result
+        }
+    }
+
+    /// A series already in the library opens as the book, so its reading position and settings come along.
+    private func openEntry(_ entry: MergedResult.Entry) {
+        picking = nil
+        if let book = libraryBook(entry) {
+            open(.book(book.id))
+        } else {
+            open(.series(SeriesRoute(sourceKey: entry.source.key, manga: entry.manga)))
+        }
     }
 
     private func open(_ route: Route) {
@@ -490,25 +461,6 @@ struct GlobalSearchResults: View {
         } else {
             router.push(route)
         }
-    }
-
-    /// Once no source is still searching, fixes the section order for this query: results, then failures.
-    private func settleOrderIfDone() {
-        let keys = searched.map(\.key)
-        guard !model.query.isEmpty, keys.allSatisfy({ model.states[$0] != nil && model.states[$0] != .searching }) else { return }
-        // A retry within the same query keeps the order already settled.
-        guard settledQuery != model.query else { return }
-        func rank(_ key: String) -> Int {
-            switch model.states[key] {
-            case .results: 0
-            case .failed, .challenge: 1
-            default: 2
-            }
-        }
-        settledOrder = keys.enumerated().sorted { a, b in
-            rank(a.element) == rank(b.element) ? a.offset < b.offset : rank(a.element) < rank(b.element)
-        }.map { $0.element }
-        settledQuery = model.query
     }
 
     private func names(_ list: [InstalledSource]) -> String {
@@ -525,7 +477,68 @@ struct GlobalSearchResults: View {
     }
 }
 
-/// A cover with its title, sized for a horizontal row.
+/// One title in global search, laid out like the old book search rows: cover, title, creators, then the sources that
+/// have it.
+struct SourceResultRow: View {
+    let result: MergedResult
+    var inLibrary = false
+
+    /// Creators, or the status when a source lists none.
+    private var byline: String? {
+        let creators = result.creators.prefix(2).joined(separator: ", ")
+        return creators.isEmpty ? result.statusLabel : creators
+    }
+
+    private var sourceLine: String {
+        let names = result.entries.map(\.source.name)
+        switch names.count {
+        case 1: return names[0]
+        case 2: return names.joined(separator: ", ")
+        default: return "\(names.count) sources"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            SourceCoverView(sourceKey: result.coverEntry.source.key, manga: result.coverEntry.manga, cornerRadius: 5)
+                .frame(width: 56)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(result.title)
+                    .font(Theme.display(16, .semibold))
+                    .foregroundStyle(Theme.paper)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if let byline {
+                    Text(byline)
+                        .font(Theme.ui(13))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 8) {
+                    HStack(spacing: -5) {
+                        ForEach(result.entries.prefix(3), id: \.source.key) { entry in
+                            SourceIcon(url: entry.source.iconURL, name: entry.source.name, size: 16)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    Text(sourceLine)
+                        .lineLimit(1)
+                    if inLibrary { InLibraryBadge() }
+                }
+                .font(Theme.ui(12, .medium))
+                .foregroundStyle(Theme.tertiaryText)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.tertiaryText)
+        }
+        .card(padding: 12, radius: Theme.Radius.row)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A cover with its title, sized for a horizontal row (migration's candidates).
 struct GlobalSearchTile: View {
     static let width: CGFloat = Theme.coverRowWidth
 
