@@ -133,6 +133,18 @@ struct SettingsView: View {
                 divider
                 toggleRow("crop", "Crop borders", subtitle: "Trim plain white or black margins", isOn: readerBinding(\.cropBorders))
                 divider
+                row("book", "Two-page spreads", subtitle: "Facing pages side by side when reading page by page") {
+                    Menu {
+                        Picker("Two-page spreads", selection: readerBinding(\.spreads)) {
+                            ForEach(ReaderSpreads.allCases) { option in
+                                Label(option.title, systemImage: option.symbol).tag(option)
+                            }
+                        }
+                    } label: {
+                        menuLabel(reader.spreads.title)
+                    }
+                }
+                divider
                 toggleRow("hand.tap", "Tap zones", subtitle: "Tap the edges of the page to move", isOn: readerBinding(\.tapZones))
                 divider
                 toggleRow("arrow.left.arrow.right", "Invert taps", isOn: readerBinding(\.invertTaps))

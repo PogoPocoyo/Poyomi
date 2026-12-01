@@ -17,6 +17,12 @@ final class ReaderModel {
     @ObservationIgnored private var localFiles: [Int: URL] = [:]
     /// The open chapter is read from a download.
     @ObservationIgnored private(set) var isLocal = false
+    /// Pixel size of each loaded image page, read from its header so spreads know which pages are wide without decoding.
+    @ObservationIgnored private(set) var sizes: [Int: CGSize] = [:]
+    /// Pages wider than tall. Observed, so spreads re-pair when one turns up; it only changes when a wide page loads.
+    private(set) var widePages: Set<Int> = []
+
+    func isWide(_ index: Int) -> Bool { widePages.contains(index) }
 
     func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int,
               local: LocalChapter? = nil) {
@@ -25,6 +31,8 @@ final class ReaderModel {
         pages = []
         states = []
         data = [:]
+        sizes = [:]
+        widePages = []
         localFiles = [:]
         isLocal = local != nil
         priority = startPage
@@ -111,6 +119,10 @@ final class ReaderModel {
             }
             guard !Task.isCancelled, states.indices.contains(index) else { return }
             data[index] = bytes
+            if let size = SpreadLayout.pixelSize(of: bytes) {
+                sizes[index] = size
+                if SpreadLayout.isWide(size) { widePages.insert(index) }
+            }
             states[index] = .loaded
         } catch {
             guard !Task.isCancelled, states.indices.contains(index) else { return }
@@ -132,8 +144,8 @@ struct ReaderView: View {
     @State private var model = ReaderModel()
     @State private var index: Int
     @State private var mode: ReaderMode
+    /// The reader's position in page units, in every mode. Paged mode derives its selection (a page, or a spread) from it.
     @State private var page: Int
-    @State private var pagedSelection: Int
     @State private var webtoonPosition: Int?
     @State private var chromeVisible = true
     @State private var chapterOpened = Date()
@@ -149,6 +161,8 @@ struct ReaderView: View {
     /// Content offset the invisible webtoon scroll marker sits at.
     @State private var scrollMarkerY: CGFloat = 0
     @State private var scrollTracker = WebtoonScrollTracker()
+    /// The reader is wider than tall, for spreads set to "Landscape".
+    @State private var viewportIsWide = false
 
     init(source: InstalledSource, manga: SourceManga, chapters: [SourceChapter], startIndex: Int, startPage: Int, bookID: UUID?, mode: ReaderMode) {
         self.source = source
@@ -158,7 +172,6 @@ struct ReaderView: View {
         _index = State(initialValue: min(max(0, startIndex), max(0, chapters.count - 1)))
         _mode = State(initialValue: mode)
         _page = State(initialValue: startPage)
-        _pagedSelection = State(initialValue: startPage)
         _pendingStart = State(initialValue: startPage)
     }
 
@@ -214,6 +227,12 @@ struct ReaderView: View {
             filterOverlay
 
             chrome
+        }
+        .background {
+            // The reader's own shape rather than the device orientation, so iPad split view counts too.
+            GeometryReader { geo in
+                Color.clear.onChange(of: geo.size.width > geo.size.height, initial: true) { _, wide in viewportIsWide = wide }
+            }
         }
         .statusBarHidden(!chromeVisible)
         .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
@@ -338,27 +357,96 @@ struct ReaderView: View {
         .ignoresSafeArea()
     }
 
+    /// Pages, or spreads, then the chapter end. Tags are page indices, or spread indices while spreads are on.
     private var paged: some View {
         GeometryReader { geo in
-            TabView(selection: $pagedSelection) {
-                ForEach(0..<pageCount, id: \.self) { i in
-                    ReaderPage(model: model, index: i, width: geo.size.width, height: geo.size.height, zoomable: true,
-                               fit: settings.fit, cropBorders: settings.cropBorders,
-                               onRetry: { model.retry(i, source: source, sources: sources) },
-                               onTap: { fraction in pagedTap(fraction) })
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .environment(\.layoutDirection, .leftToRight)
-                        .tag(i)
+            let layout = spreadLayout
+            TabView(selection: Binding(get: { selection(showing: page) }, set: { select($0) })) {
+                if let layout {
+                    ForEach(layout.spreads, id: \.self) { spread in
+                        spreadPage(spread, size: geo.size)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .environment(\.layoutDirection, .leftToRight)
+                            .tag(layout.spreadIndex(containing: spread.first ?? 0))
+                    }
+                } else {
+                    ForEach(0..<pageCount, id: \.self) { i in
+                        singlePage(i, size: geo.size)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .environment(\.layoutDirection, .leftToRight)
+                            .tag(i)
+                    }
                 }
                 chapterEnd
                     .environment(\.layoutDirection, .leftToRight)
-                    .tag(pageCount)
+                    .tag(layout?.spreads.count ?? pageCount)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .environment(\.layoutDirection, mode == .rightToLeft ? .rightToLeft : .leftToRight)
-            .onChange(of: pagedSelection) { _, newValue in page = newValue }
         }
         .ignoresSafeArea()
+    }
+
+    private func singlePage(_ i: Int, size: CGSize) -> some View {
+        ReaderPage(model: model, index: i, width: size.width, height: size.height, zoomable: true,
+                   fit: settings.fit, cropBorders: settings.cropBorders,
+                   onRetry: { model.retry(i, source: source, sources: sources) },
+                   onTap: { fraction in pagedTap(fraction) })
+    }
+
+    @ViewBuilder
+    private func spreadPage(_ spread: [Int], size: CGSize) -> some View {
+        if spread.count == 2 {
+            ReaderSpread(model: model, pages: spread, rightToLeft: mode == .rightToLeft, width: size.width, height: size.height,
+                         cropBorders: settings.cropBorders,
+                         onRetry: { model.retry($0, source: source, sources: sources) },
+                         onTap: { fraction in pagedTap(fraction) })
+        } else {
+            singlePage(spread.first ?? 0, size: size)
+        }
+    }
+
+    // MARK: Spreads
+
+    /// Spreads show in the paged modes when the setting and the reader's shape call for them.
+    private var spreadsActive: Bool { mode != .webtoon && settings.spreads.isActive(wideViewport: viewportIsWide) }
+
+    /// How pages pair up, or nil when paged mode shows one page at a time. Recomputed as wide pages turn up;
+    /// everything is kept in page units, so the current page survives re-pairing and rotation.
+    private var spreadLayout: SpreadLayout? {
+        guard spreadsActive else { return nil }
+        let pages = model.pages
+        // Text pages scroll, so they stay alone like wide ones.
+        return SpreadLayout(pageCount: pages.count, isWide: { model.isWide($0) || pages[$0].text != nil })
+    }
+
+    /// The paged selection that shows `page`: the spread holding it, or the page itself.
+    private func selection(showing page: Int) -> Int {
+        spreadLayout?.spreadIndex(containing: page) ?? page
+    }
+
+    /// Moves `page` to a paged selection made by a swipe or tap.
+    private func select(_ selection: Int) {
+        guard let layout = spreadLayout else {
+            page = selection
+            return
+        }
+        // A page scrubbed to inside the visible spread stays as it is.
+        guard layout.spreadIndex(containing: page) != selection else { return }
+        page = layout.firstPage(of: selection)
+    }
+
+    /// The chapter-end slot's selection.
+    private var pagedEnd: Int { spreadLayout?.spreads.count ?? pageCount }
+
+    /// "12 / 40", or "12–13 / 40" while a spread shows two pages.
+    private var pageLabel: String {
+        if let layout = spreadLayout, page < pageCount {
+            let spread = layout.spreadIndex(containing: page)
+            let first = layout.firstPage(of: spread), last = layout.lastPage(of: spread)
+            if last > first { return "\(first + 1)–\(last + 1) / \(pageCount)" }
+        }
+        return "\(min(page + 1, pageCount)) / \(pageCount)"
     }
 
     private var chapterEnd: some View {
@@ -424,7 +512,7 @@ struct ReaderView: View {
             if chromeVisible && pageCount > 0 {
                 VStack(spacing: 10) {
                     HStack {
-                        Text("\(min(page + 1, pageCount)) / \(pageCount)")
+                        Text(pageLabel)
                             .font(Theme.ui(13, .bold))
                             .monospacedDigit()
                             .foregroundStyle(Theme.paper)
@@ -470,7 +558,7 @@ struct ReaderView: View {
             } else if pageCount > 0 {
                 HStack(spacing: 5) {
                     if autoScrolling { Image(systemName: "play.fill").font(.system(size: 8, weight: .bold)) }
-                    Text("\(min(page + 1, pageCount)) / \(pageCount)")
+                    Text(pageLabel)
                 }
                 .font(Theme.ui(11, .bold))
                 .monospacedDigit()
@@ -511,11 +599,8 @@ struct ReaderView: View {
     private func jump(to target: Int) {
         guard target != page else { return }
         Haptics.select()
-        if mode == .webtoon {
-            webtoonPosition = target
-        } else {
-            pagedSelection = target
-        }
+        // Paged mode follows `page`, showing the spread that holds it when spreads are on.
+        if mode == .webtoon { webtoonPosition = target }
         page = target
     }
 
@@ -528,11 +613,12 @@ struct ReaderView: View {
         }
     }
 
-    /// Moves within the chapter's pages plus the trailing chapter-end page.
+    /// Moves one page, or one spread, within the chapter plus the trailing chapter-end slot.
     private func turnPage(by delta: Int) {
-        let target = min(max(pagedSelection + delta, 0), pageCount)
-        guard target != pagedSelection else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { pagedSelection = target }
+        let current = selection(showing: page)
+        let target = min(max(current + delta, 0), pagedEnd)
+        guard target != current else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { select(target) }
     }
 
     /// A tap on the vertical reader; `fraction` is measured from the top of the screen.
@@ -585,7 +671,6 @@ struct ReaderView: View {
     private func setMode(_ newValue: ReaderMode) {
         autoScrolling = false
         withAnimation(.easeInOut) { mode = newValue }
-        pagedSelection = min(page, pageCount)
         pendingStart = min(page, max(0, pageCount - 1))
         if let bookID { library.setReadingMode(newValue, for: bookID) }
     }
@@ -690,6 +775,16 @@ struct ReaderView: View {
                     .card(padding: 16, radius: 22)
                 }
 
+                if mode != .webtoon {
+                    settingsSection("Two-page spreads") {
+                        ReaderOptionPicker(options: ReaderSpreads.allCases, selection: settings.spreads,
+                                           title: { $0.title }, symbol: { $0.symbol }, onSelect: { setGlobal(\.spreads, $0) })
+                        Text("Facing pages side by side. The cover and wide pages stay on their own.")
+                            .font(Theme.ui(12))
+                            .foregroundStyle(Theme.tertiaryText)
+                    }
+                }
+
                 if mode == .webtoon {
                     settingsSection("Auto-scroll") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -753,7 +848,6 @@ struct ReaderView: View {
         purgeFinishedDownloads(keeping: chapters[newIndex].key)
         index = newIndex
         page = startPage
-        pagedSelection = startPage
         webtoonPosition = nil
         pendingStart = startPage
         chapterOpened = Date()
@@ -769,8 +863,10 @@ struct ReaderView: View {
         model.focus(newValue)
         guard let chapter, pageCount > 0 else { return }
         if chromeVisible && newValue > 0 && newValue < pageCount { chromeVisible = false }
-        if let bookID { library.updatePosition(bookID, chapter: chapter, page: min(newValue, pageCount - 1)) }
-        if newValue >= pageCount - 1 && !recorded.contains(chapter.key) {
+        // A spread has both its pages on screen, so progress counts the later one.
+        let shown = spreadLayout.map { $0.lastPage(of: $0.spreadIndex(containing: newValue)) } ?? newValue
+        if let bookID { library.updatePosition(bookID, chapter: chapter, page: min(shown, pageCount - 1)) }
+        if shown >= pageCount - 1 && !recorded.contains(chapter.key) {
             recorded.insert(chapter.key)
             if model.isLocal && ReaderSettings.load().deleteAfterReading { finishedDownloads.insert(chapter.key) }
             if let bookID {
@@ -920,6 +1016,100 @@ private struct ReaderPage: View {
         }.value
         decodedCropped = crop
         withAnimation(.easeOut(duration: 0.25)) { image = decoded }
+    }
+}
+
+/// Two facing pages drawn as one image, so the pair fits the screen and zooms and pans as a whole.
+private struct ReaderSpread: View {
+    let model: ReaderModel
+    /// The two pages in page order; right-to-left reading puts the later page on the left.
+    let pages: [Int]
+    let rightToLeft: Bool
+    let width: CGFloat
+    let height: CGFloat
+    let cropBorders: Bool
+    var onRetry: (Int) -> Void
+    /// Taps, with the horizontal position as a fraction of the width from the left edge.
+    var onTap: (CGFloat) -> Void
+
+    @State private var image: UIImage?
+    /// How `image` was drawn, so toggling cropping or the reading direction redraws it.
+    @State private var drawn: Style?
+    @Environment(\.displayScale) private var displayScale
+
+    private struct Style: Equatable {
+        var crop: Bool
+        var rightToLeft: Bool
+    }
+
+    private struct DecodeRequest: Equatable {
+        var states: [ReaderModel.PageState]
+        var style: Style
+    }
+
+    var body: some View {
+        let states = pages.map { model.states.indices.contains($0) ? model.states[$0] : ReaderModel.PageState.waiting }
+        let failures = failedMessages(states)
+        Group {
+            if let image {
+                // Fit height: the whole spread on screen, like an open book.
+                ZoomableImage(image: image, fit: .height, onTap: onTap)
+            } else if let message = failures.first {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.badge.exclamationmark").font(.system(size: 28)).foregroundStyle(Theme.ember)
+                    Text(message).font(Theme.ui(12)).foregroundStyle(Theme.secondaryText).multilineTextAlignment(.center).lineLimit(4)
+                    Button("Retry") {
+                        for (page, state) in zip(pages, states) {
+                            if case .failed = state { onRetry(page) }
+                        }
+                    }
+                    .font(Theme.ui(14, .bold))
+                    .foregroundStyle(Theme.amber)
+                }
+                .padding(24)
+                .frame(width: width, height: height)
+            } else {
+                ZStack {
+                    Color.white.opacity(0.03)
+                    VStack(spacing: 8) {
+                        ProgressView().tint(Theme.secondaryText)
+                        Text(pages.map { "\($0 + 1)" }.joined(separator: "–"))
+                            .font(Theme.ui(12, .bold))
+                            .foregroundStyle(Theme.tertiaryText)
+                    }
+                }
+                .frame(width: width, height: height)
+            }
+        }
+        .task(id: DecodeRequest(states: states, style: Style(crop: cropBorders, rightToLeft: rightToLeft))) { await decode(states) }
+    }
+
+    private func failedMessages(_ states: [ReaderModel.PageState]) -> [String] {
+        states.compactMap { state -> String? in
+            if case .failed(let message) = state { return message }
+            return nil
+        }
+    }
+
+    private func decode(_ states: [ReaderModel.PageState]) async {
+        let style = Style(crop: cropBorders, rightToLeft: rightToLeft)
+        guard states.allSatisfy({ $0 == .loaded }), image == nil || drawn != style else { return }
+        let ordered = style.rightToLeft ? Array(pages.reversed()) : pages
+        let datas = ordered.compactMap { model.data[$0] }
+        guard datas.count == ordered.count else { return }
+        // Each page gets at most half the width; decoding at the full width leaves room to zoom in.
+        let maxWidth = width * displayScale
+        let crop = style.crop
+        let composed = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            var halves: [UIImage] = []
+            for data in datas {
+                guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
+                halves.append(crop ? PageCrop.cropped(image) : image)
+            }
+            return SpreadLayout.compose(halves)
+        }.value
+        drawn = style
+        withAnimation(.easeOut(duration: 0.25)) { image = composed }
     }
 }
 

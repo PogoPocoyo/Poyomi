@@ -191,6 +191,7 @@ final class ReaderSettingsTests: XCTestCase {
         settings.tapZones = false
         settings.brightness = 0.5
         settings.deleteAfterReading = true
+        settings.spreads = .always
         settings.save(to: defaults)
         XCTAssertEqual(ReaderSettings.load(from: defaults), settings)
 
@@ -199,6 +200,21 @@ final class ReaderSettingsTests: XCTestCase {
         let clamped = ReaderSettings.load(from: defaults)
         XCTAssertEqual(clamped.brightness, ReaderSettings.brightnessRange.lowerBound)
         XCTAssertEqual(clamped.autoScrollSpeed, ReaderSettings.autoScrollRange.upperBound)
+    }
+
+    func testSpreadsDefaultAndUnknownValue() {
+        XCTAssertEqual(ReaderSettings.load(from: defaults).spreads, .landscape)
+        defaults.set("sideways", forKey: "reader.spreads")
+        XCTAssertEqual(ReaderSettings.load(from: defaults).spreads, .landscape)
+        defaults.set("off", forKey: "reader.spreads")
+        XCTAssertEqual(ReaderSettings.load(from: defaults).spreads, .off)
+    }
+
+    func testSpreadsFollowViewportShape() {
+        XCTAssertFalse(ReaderSpreads.off.isActive(wideViewport: true))
+        XCTAssertTrue(ReaderSpreads.landscape.isActive(wideViewport: true))
+        XCTAssertFalse(ReaderSpreads.landscape.isActive(wideViewport: false))
+        XCTAssertTrue(ReaderSpreads.always.isActive(wideViewport: false))
     }
 
     func testSeriesOverrides() {

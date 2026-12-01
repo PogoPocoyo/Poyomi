@@ -14,6 +14,37 @@ enum ReaderFilter: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// When paged reading shows two facing pages side by side.
+enum ReaderSpreads: String, Codable, CaseIterable, Identifiable {
+    case off, landscape, always
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .landscape: "Landscape"
+        case .always: "Always"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .off: "rectangle.portrait"
+        case .landscape: "rotate.right"
+        case .always: "book"
+        }
+    }
+
+    /// Whether spreads show in a viewport of this shape (paged modes only; the reader checks the mode).
+    func isActive(wideViewport: Bool) -> Bool {
+        switch self {
+        case .off: false
+        case .landscape: wideViewport
+        case .always: true
+        }
+    }
+}
+
 /// Reader preferences. Global defaults live in `UserDefaults`; a series can override reading mode, fit and border cropping.
 struct ReaderSettings: Equatable {
     var fit: ReaderFit = .width
@@ -29,6 +60,8 @@ struct ReaderSettings: Equatable {
     var autoScrollSpeed: Double = 60
     /// Delete a downloaded chapter once it has been read to the end.
     var deleteAfterReading = false
+    /// Two-page spreads in the paged modes.
+    var spreads: ReaderSpreads = .landscape
 
     static let brightnessRange: ClosedRange<Double> = 0.3...1
     static let autoScrollRange: ClosedRange<Double> = 15...300
@@ -43,6 +76,7 @@ struct ReaderSettings: Equatable {
         static let keepScreenOn = "reader.keepScreenOn"
         static let autoScroll = "reader.autoScrollSpeed"
         static let deleteAfterReading = "downloads.deleteAfterReading"
+        static let spreads = "reader.spreads"
     }
 
     /// The global defaults stored in `defaults`; missing values fall back to the built-in ones.
@@ -61,6 +95,7 @@ struct ReaderSettings: Equatable {
             settings.autoScrollSpeed = min(max(defaults.double(forKey: Key.autoScroll), autoScrollRange.lowerBound), autoScrollRange.upperBound)
         }
         if defaults.object(forKey: Key.deleteAfterReading) != nil { settings.deleteAfterReading = defaults.bool(forKey: Key.deleteAfterReading) }
+        if let raw = defaults.string(forKey: Key.spreads), let spreads = ReaderSpreads(rawValue: raw) { settings.spreads = spreads }
         return settings
     }
 
@@ -75,6 +110,7 @@ struct ReaderSettings: Equatable {
         defaults.set(keepScreenOn, forKey: Key.keepScreenOn)
         defaults.set(autoScrollSpeed, forKey: Key.autoScroll)
         defaults.set(deleteAfterReading, forKey: Key.deleteAfterReading)
+        defaults.set(spreads.rawValue, forKey: Key.spreads)
     }
 
     /// These settings with a series' overrides applied on top.
