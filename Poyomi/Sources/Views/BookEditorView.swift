@@ -2,14 +2,13 @@ import PhotosUI
 import UIKit
 import SwiftUI
 
+/// Edits a book's details. New books come from sources now, so editing is the only mode.
 struct BookEditorView: View {
     enum Mode {
-        case create
         case edit(UUID)
     }
 
     let mode: Mode
-    var onCreated: (UUID) -> Void = { _ in }
 
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -23,22 +22,19 @@ struct BookEditorView: View {
     @State private var isbn = ""
     @State private var subjects = ""
     @State private var summary = ""
-    @State private var status: ReadingStatus = .wantToRead
     @State private var photoItem: PhotosPickerItem?
     @State private var coverData: Data?
     @State private var coverPreview: UIImage?
     @State private var removeCover = false
     @State private var loaded = false
 
-    private var isEditing: Bool {
-        if case .edit = mode { return true }
-        return false
+    private var bookID: UUID {
+        switch mode {
+        case .edit(let id): id
+        }
     }
 
-    private var editingBook: Book? {
-        if case .edit(let id) = mode { return library.book(id) }
-        return nil
-    }
+    private var editingBook: Book? { library.book(bookID) }
 
     private var canSave: Bool { !title.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -51,14 +47,9 @@ struct BookEditorView: View {
                         EditorField(label: "Title", text: $title, prompt: "Required", serif: true)
                         EditorField(label: "Author", text: $authors, prompt: "Separate several with commas")
                     }
-                    if !isEditing {
-                        statusChooser
-                    }
                     HStack(spacing: 12) {
                         EditorField(label: "Pages", text: $pages, prompt: "—", keyboard: .numberPad)
-                        if isEditing {
-                            EditorField(label: "Current page", text: $currentPage, prompt: "0", keyboard: .numberPad)
-                        }
+                        EditorField(label: "Current page", text: $currentPage, prompt: "0", keyboard: .numberPad)
                         EditorField(label: "Year", text: $year, prompt: "—", keyboard: .numberPad)
                     }
                     VStack(spacing: 12) {
@@ -81,12 +72,12 @@ struct BookEditorView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Theme.inkRaised.ignoresSafeArea())
-            .navigationTitle(isEditing ? "Edit Book" : "New Book")
+            .navigationTitle("Edit Book")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isEditing ? "Save" : "Add") { save() }
+                    Button("Save") { save() }
                         .fontWeight(.bold)
                         .disabled(!canSave)
                 }
@@ -167,24 +158,6 @@ struct BookEditorView: View {
         coverPreview != nil || (!removeCover && editingBook?.coverFile != nil)
     }
 
-    private var statusChooser: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Status").sectionTitle()
-            HStack(spacing: 8) {
-                ForEach([ReadingStatus.wantToRead, .reading, .finished]) { option in
-                    Button {
-                        Haptics.select()
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { status = option }
-                    } label: {
-                        TagChip(text: option.title, symbol: option.symbol, tint: option.color, filled: status == option)
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.92))
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     // MARK: Load & save
 
     private func load() {
@@ -220,35 +193,21 @@ struct BookEditorView: View {
             book.summary = summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : summary.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        switch mode {
-        case .edit(let id):
-            library.update(id) { book in
-                apply(&book)
-                if let page = Int(currentPage.trimmingCharacters(in: .whitespaces)) {
-                    book.currentPage = max(0, min(page, pageCount ?? Int.max))
-                }
-                if removeCover && coverData == nil {
-                    CoverStore.delete(named: book.coverFile)
-                    book.coverFile = nil
-                    book.coverTint = nil
-                }
-            }
-            if let coverData { library.setCover(coverData, for: id) }
-            Haptics.success()
-            dismiss()
-        case .create:
-            var book = Book(title: cleanTitle, authors: authorList, status: .wantToRead)
+        let id = bookID
+        library.update(id) { book in
             apply(&book)
-            if let coverData, let saved = CoverStore.save(coverData) {
-                book.coverFile = saved.file
-                book.coverTint = saved.tint
+            if let page = Int(currentPage.trimmingCharacters(in: .whitespaces)) {
+                book.currentPage = max(0, min(page, pageCount ?? Int.max))
             }
-            library.add(book)
-            if status != .wantToRead { library.setStatus(book.id, status) }
-            Haptics.success()
-            onCreated(book.id)
-            dismiss()
+            if removeCover && coverData == nil {
+                CoverStore.delete(named: book.coverFile)
+                book.coverFile = nil
+                book.coverTint = nil
+            }
         }
+        if let coverData { library.setCover(coverData, for: id) }
+        Haptics.success()
+        dismiss()
     }
 }
 

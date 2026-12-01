@@ -169,7 +169,7 @@ struct SeriesDetailView: View {
                 .buttonStyle(style)
             } else {
                 Button {
-                    router.openSearch(SearchRequest(scope: .sources, query: current.title, focus: false))
+                    router.openSearch(SearchRequest(query: current.title, focus: false))
                 } label: {
                     Label("Find on another source", systemImage: "arrow.triangle.swap")
                 }

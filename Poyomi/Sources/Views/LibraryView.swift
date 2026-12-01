@@ -37,7 +37,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 }
 
 struct LibraryView: View {
-    var onAdd: () -> Void
+    /// Opens the source search sheet from the empty state.
+    var onSearch: () -> Void
 
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
@@ -624,14 +625,14 @@ struct LibraryView: View {
                 Text("A shelf awaits")
                     .font(Theme.display(28, .bold))
                     .foregroundStyle(Theme.paper)
-                Text("Search millions of books, scan a barcode, follow manga and manhwa from your sources, or add anything by hand.")
+                Text("Find manga, manhwa and manhua across your sources and follow them here.")
                     .font(Theme.ui(15))
                     .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
             }
             VStack(spacing: 12) {
-                Button { onAdd() } label: { Label("Add your first book", systemImage: "plus") }
+                Button { onSearch() } label: { Label("Search your sources", systemImage: "magnifyingglass") }
                     .buttonStyle(PrimaryButtonStyle())
                 Button {
                     Haptics.soft()

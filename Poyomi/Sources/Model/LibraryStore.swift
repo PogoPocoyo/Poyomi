@@ -81,13 +81,6 @@ final class LibraryStore {
 
     func book(_ id: UUID) -> Book? { books.first { $0.id == id } }
 
-    func contains(catalog: CatalogBook) -> Book? {
-        books.first { book in
-            (book.openLibraryKey != nil && book.openLibraryKey == catalog.id)
-                || (book.isbn != nil && book.isbn == catalog.isbn)
-        }
-    }
-
     var reading: [Book] {
         books.filter { $0.status == .reading }.sorted { $0.lastActivity > $1.lastActivity }
     }

@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The reading desk: books in progress, quick logging and the week at a glance.
 struct DeskView: View {
-    var onAdd: () -> Void
+    /// Opens the source search sheet from the empty state.
+    var onSearch: () -> Void
 
     @Environment(LibraryStore.self) private var library
     @Environment(\.zoomNamespace) private var zoom
@@ -311,13 +312,13 @@ struct DeskView: View {
             Text("Nothing open on the desk")
                 .font(Theme.display(22, .bold))
                 .foregroundStyle(Theme.paper)
-            Text(library.upNext.isEmpty ? "Add a book and start reading — your progress, sessions and streak live here."
+            Text(library.upNext.isEmpty ? "Find a series and start reading — your progress, sessions and streak live here."
                                         : "Pick something from Up Next below to start reading.")
                 .font(Theme.ui(15))
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
             if library.upNext.isEmpty {
-                Button { onAdd() } label: { Label("Find a book", systemImage: "magnifyingglass") }
+                Button { onSearch() } label: { Label("Search your sources", systemImage: "magnifyingglass") }
                     .buttonStyle(PrimaryButtonStyle())
                     .padding(.top, 4)
             }

@@ -41,7 +41,7 @@ struct RootView: View {
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
     @State private var tab: AppTab = .library
     @State private var path: [Route] = []
-    /// The open search sheet (tab bar search, "Add a book" buttons), nil when closed.
+    /// The open search sheet (tab bar search, empty-state buttons), nil when closed.
     @State private var searchRequest: SearchRequest?
     /// A page picked in the search sheet, pushed once the sheet has finished closing.
     @State private var routeAfterSearch: Route?
@@ -56,13 +56,13 @@ struct RootView: View {
                 ZStack {
                     switch tab {
                     case .library:
-                        LibraryView(onAdd: { searchRequest = SearchRequest(scope: .books) })
+                        LibraryView(onSearch: { searchRequest = SearchRequest() })
                             .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: -24)), removal: .opacity))
                     case .discover:
                         DiscoverView()
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.03)), removal: .opacity))
                     case .desk:
-                        DeskView(onAdd: { searchRequest = SearchRequest(scope: .books) })
+                        DeskView(onSearch: { searchRequest = SearchRequest() })
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97)), removal: .opacity))
                     case .insights:
                         InsightsView()
@@ -168,10 +168,6 @@ struct RootView: View {
         }
         if LaunchOptions.arguments.contains("-PoyomiOpenUpdates") { path = [.updates] }
         if LaunchOptions.arguments.contains("-PoyomiOpenSettings") { path = [.settings] }
-        if LaunchOptions.arguments.contains("-PoyomiAdd") {
-            let query = LaunchOptions.value(after: "-PoyomiSearch") ?? ""
-            searchRequest = SearchRequest(scope: .books, query: query, focus: query.isEmpty)
-        }
         if let sourceID = LaunchOptions.value(after: "-PoyomiInstallSource") {
             Task { await installDemoSource(sourceID) }
         } else if let query = LaunchOptions.value(after: "-PoyomiGlobalSearch") {
@@ -181,13 +177,13 @@ struct RootView: View {
         }
     }
 
-    /// `-PoyomiSearchSheet [query]`: the search sheet on Sources, optionally searching right away.
+    /// `-PoyomiSearchSheet [query]`: the search sheet, optionally searching right away.
     private var launchSearchSheet: SearchRequest? {
         guard LaunchOptions.arguments.contains("-PoyomiSearchSheet") else { return nil }
         // The next argument is the query unless it's another flag.
         let next = LaunchOptions.value(after: "-PoyomiSearchSheet")
         let query = next.flatMap { $0.hasPrefix("-") ? nil : $0 } ?? ""
-        return SearchRequest(scope: .sources, query: query, focus: query.isEmpty)
+        return SearchRequest(query: query, focus: query.isEmpty)
     }
 
     /// Used by CI screenshots: installs a source from the default repositories and optionally opens a series.
@@ -230,7 +226,7 @@ struct RootView: View {
 
 struct FloatingTabBar: View {
     @Binding var selection: AppTab
-    /// Opens the search sheet: sources from a tap, books or a recent query from the long-press menu.
+    /// Opens the search sheet: empty from a tap, a recent query from the long-press menu.
     var onSearch: (SearchRequest) -> Void
     @Environment(\.poyomiReduceMotion) private var reduceMotion
     @AppStorage(AppSettings.recentSourceSearchesKey) private var recentsRaw = ""
@@ -303,7 +299,7 @@ struct FloatingTabBar: View {
             // Soft, not rigid: this only opens a sheet, it doesn't commit anything.
             Haptics.soft()
             searchTaps += 1
-            onSearch(SearchRequest(scope: .sources))
+            onSearch(SearchRequest())
         } label: {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 20, weight: .semibold))
@@ -315,20 +311,15 @@ struct FloatingTabBar: View {
         }
         .buttonStyle(PressableStyle(scale: 0.86))
         .accessibilityLabel("Search")
-        .accessibilityHint("Search every installed source, or add a book")
+        .accessibilityHint("Search every installed source")
         .contextMenu {
-            Button {
-                onSearch(SearchRequest(scope: .books))
-            } label: { Label("Add a Book", systemImage: "plus") }
-            Button {
-                onSearch(SearchRequest(scope: .books, scan: true, focus: false))
-            } label: { Label("Scan Barcode", systemImage: "barcode.viewfinder") }
+            // Only recent searches: with none, the menu is empty and doesn't open.
             let recents = Array(AppSettings.recentSourceSearches(from: recentsRaw).prefix(3))
             if !recents.isEmpty {
                 Section("Recent") {
                     ForEach(recents, id: \.self) { recent in
                         Button {
-                            onSearch(SearchRequest(scope: .sources, query: recent, focus: false))
+                            onSearch(SearchRequest(query: recent, focus: false))
                         } label: { Label(recent, systemImage: "clock.arrow.circlepath") }
                     }
                 }

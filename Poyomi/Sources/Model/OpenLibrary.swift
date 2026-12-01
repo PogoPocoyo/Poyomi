@@ -1,6 +1,7 @@
 import Foundation
 
-/// A book found in the Open Library catalogue.
+/// A book found in the Open Library catalogue. Only used to find covers for books that lack one; adding books from the
+/// catalogue is gone.
 struct CatalogBook: Identifiable, Hashable {
     let id: String
     let title: String
@@ -11,13 +12,6 @@ struct CatalogBook: Identifiable, Hashable {
     let isbn: String?
     let subjects: [String]
     let publisher: String?
-
-    func coverURL(_ size: String = "M") -> URL? {
-        guard let coverID else { return nil }
-        return URL(string: "https://covers.openlibrary.org/b/id/\(coverID)-\(size).jpg?default=false")
-    }
-
-    var authorLine: String { authors.isEmpty ? "Unknown author" : authors.prefix(2).joined(separator: ", ") }
 }
 
 enum CatalogError: LocalizedError {
@@ -125,37 +119,6 @@ enum OpenLibrary {
                            year: year, coverID: edition.covers?.first(where: { $0 > 0 }),
                            pages: edition.number_of_pages, isbn: isbn, subjects: [],
                            publisher: edition.publishers?.first)
-    }
-
-    private struct Work: Decodable {
-        let description: Description?
-
-        struct Description: Decodable {
-            let text: String
-            init(from decoder: Decoder) throws {
-                let container = try decoder.singleValueContainer()
-                if let string = try? container.decode(String.self) {
-                    text = string
-                } else {
-                    let object = try container.decode([String: String].self)
-                    text = object["value"] ?? ""
-                }
-            }
-        }
-    }
-
-    /// Fetches the long-form description for a work key such as `/works/OL45883W`.
-    static func summary(for key: String) async -> String? {
-        guard key.hasPrefix("/works/"), let url = URL(string: "https://openlibrary.org\(key).json") else { return nil }
-        guard let result = try? await session.data(from: url),
-              let work = try? JSONDecoder().decode(Work.self, from: result.0),
-              let text = work.description?.text else { return nil }
-        let cleaned = text
-            .components(separatedBy: "\n----------").first?
-            .components(separatedBy: "([source]").first?
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (cleaned?.isEmpty ?? true) ? nil : cleaned
     }
 
     static func coverData(id: Int) async -> Data? {

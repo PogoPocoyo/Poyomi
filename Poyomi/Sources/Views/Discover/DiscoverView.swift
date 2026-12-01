@@ -202,7 +202,7 @@ struct DiscoverView: View {
         Button {
             Haptics.tap()
             searchFocused = false
-            router.openSearch(SearchRequest(scope: .sources, query: trimmedQuery, focus: false))
+            router.openSearch(SearchRequest(query: trimmedQuery, focus: false))
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "square.stack.3d.up.fill")

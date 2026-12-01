@@ -139,30 +139,28 @@ struct GeneratedCover: View {
     }
 }
 
-/// Remote catalogue cover with a typographic placeholder.
-struct RemoteCover: View {
-    let book: CatalogBook
-    var size = "M"
-    var cornerRadius: CGFloat = 6
+/// A placeholder result row while a search runs: the same shape as a result row, pulsing gently.
+struct SkeletonRow: View {
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
+    @State private var shimmer = false
 
     var body: some View {
-        Rectangle()
-            .fill(Color.clear)
-            .aspectRatio(2 / 3, contentMode: .fit)
-            .overlay {
-                AsyncImage(url: book.coverURL(size), transaction: Transaction(animation: .easeOut(duration: 0.35))) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill().transition(.opacity)
-                    default:
-                        GeneratedCover(title: book.title, author: book.authorLine,
-                                       hue: Book.stableHue(for: book.title + book.authors.joined()))
-                    }
-                }
+        HStack(spacing: 14) {
+            RoundedRectangle(cornerRadius: 5).frame(width: 56, height: 84)
+            VStack(alignment: .leading, spacing: 8) {
+                Capsule().frame(width: 180, height: 14)
+                Capsule().frame(width: 110, height: 10)
+                Capsule().frame(width: 70, height: 10)
             }
-            .overlay { BookSpineSheen() }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .shadow(color: .black.opacity(0.45), radius: 10, y: 6)
+            Spacer()
+        }
+        .foregroundStyle(Color.white.opacity(shimmer ? 0.1 : 0.04))
+        .card(padding: 12, radius: Theme.Radius.row)
+        .onAppear {
+            // A steady placeholder when motion is reduced, rather than a pulse that never stops.
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { shimmer = true }
+        }
     }
 }
 
