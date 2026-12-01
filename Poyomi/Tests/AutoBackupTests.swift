@@ -219,9 +219,9 @@ final class BackupPreferencesTests: XCTestCase {
 
     func testSummaryMentionsRestoredSettings() {
         let plain = BackupImportResult(added: 1, updated: 0, repositories: [], sources: [])
-        XCTAssertEqual(plain.summary(reinstalling: 0), "Added 1 book.")
+        XCTAssertEqual(plain.summary(reinstalling: 0), "Added 1 series.")
         let withSettings = BackupImportResult(added: 1, updated: 0, repositories: [], sources: [], preferences: BackupPreferences())
-        XCTAssertEqual(withSettings.summary(reinstalling: 0), "Added 1 book. Restored your settings.")
+        XCTAssertEqual(withSettings.summary(reinstalling: 0), "Added 1 series. Restored your settings.")
         let nothingNew = BackupImportResult(added: 0, updated: 0, repositories: [], sources: [], preferences: BackupPreferences())
         XCTAssertEqual(nothingNew.summary(reinstalling: 0), "Everything in that backup is already in your library. Restored your settings.")
     }
