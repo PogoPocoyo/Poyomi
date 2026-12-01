@@ -168,7 +168,9 @@ struct SeriesDetailView: View {
                 }
                 .buttonStyle(style)
             } else {
-                NavigationLink(value: Route.globalSearch(query: current.title)) {
+                Button {
+                    router.openSearch(SearchRequest(scope: .sources, query: current.title, focus: false))
+                } label: {
                     Label("Find on another source", systemImage: "arrow.triangle.swap")
                 }
                 .buttonStyle(style)
@@ -349,11 +351,12 @@ struct SeriesDetailView: View {
                     Task { await addToLibrary() }
                 } label: {
                     HStack(spacing: 8) {
-                        if adding { ProgressView().tint(Theme.paper) } else { Image(systemName: "plus") }
+                        if adding { ProgressView().tint(Theme.ink) } else { Image(systemName: "plus") }
                         Text("Add to Library")
                     }
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                // The page's main action until the series is added; then the status buttons take its place.
+                .buttonStyle(PrimaryButtonStyle(tint: Theme.amber))
                 .disabled(adding || source == nil)
             }
         }
@@ -428,18 +431,35 @@ struct SeriesDetailView: View {
                         .staggered(index, delayStep: 0.05)
                 }
             } else if let errorMessage, chapters.isEmpty {
+                let friendly = SourceError.userMessage(forText: errorMessage)
                 VStack(spacing: 12) {
-                    Text(errorMessage)
-                        .font(Theme.ui(14))
-                        .foregroundStyle(Theme.secondaryText)
+                    Text(friendly.title)
+                        .font(Theme.ui(14, .semibold))
+                        .foregroundStyle(Theme.paper)
                         .multilineTextAlignment(.center)
-                    HStack {
-                        Button("Retry") { Task { await load(refresh: true) } }.buttonStyle(SecondaryButtonStyle())
+                    if let detail = friendly.detail {
+                        Text(detail)
+                            .font(Theme.ui(13))
+                            .foregroundStyle(Theme.secondaryText)
+                            .multilineTextAlignment(.center)
+                    }
+                    // Compact capsules in one row, so a failure doesn't stack three full-width buttons.
+                    HStack(spacing: 10) {
+                        Button { Task { await load(refresh: true) } } label: {
+                            Label("Retry", systemImage: "arrow.clockwise").compactCapsule(fill: Theme.ember, text: Theme.ink)
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.94))
                         if let base = source?.baseURL, let url = URL(string: base) {
-                            Button("Open website") { websiteURL = url }.buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
+                            Button { websiteURL = url } label: {
+                                Label("Open website", systemImage: "safari").compactCapsule(fill: Color.white.opacity(0.08), text: Theme.paper)
+                            }
+                            .buttonStyle(PressableStyle(scale: 0.94))
                         }
                     }
-                    findElsewhere(SecondaryButtonStyle())
+                    findElsewhere(PressableStyle())
+                        .font(Theme.ui(14, .semibold))
+                        .foregroundStyle(Theme.amber)
+                        .frame(minHeight: 44)
                 }
                 .frame(maxWidth: .infinity)
                 .card()
@@ -547,7 +567,7 @@ struct SeriesDetailView: View {
                 Image(systemName: "arrow.down.circle")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 32, height: 28)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
         }

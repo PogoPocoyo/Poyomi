@@ -290,7 +290,7 @@ struct StatusPill: View {
 
 struct CircleIconButton: View {
     let symbol: String
-    var size: CGFloat = 42
+    var size: CGFloat = 44
     var action: () -> Void
 
     var body: some View {
@@ -303,6 +303,114 @@ struct CircleIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle(scale: 0.88))
+    }
+}
+
+/// The one search field style: book search, global search and Discover sit side by side, so they must match.
+struct SearchField: View {
+    let prompt: String
+    @Binding var text: String
+    var tint: Color = Theme.amber
+    var isLoading = false
+    var focus: FocusState<Bool>.Binding
+    /// Keeps the clear button with empty text, e.g. while a submitted search is still applied.
+    var showsClear = false
+    var onSubmit: () -> Void = {}
+    var onClear: () -> Void = {}
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
+
+    private var clearVisible: Bool { !text.isEmpty || showsClear }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+                .symbolEffect(.pulse, isActive: isLoading && !reduceMotion)
+            TextField(prompt, text: $text)
+                .font(Theme.ui(16))
+                .foregroundStyle(Theme.paper)
+                .focused(focus)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .onSubmit { onSubmit() }
+            if clearVisible {
+                Button {
+                    withAnimation(.snappy) { text = "" }
+                    onClear()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        // The 44pt clear button brings its own trailing room.
+        .padding(.leading, 16)
+        .padding(.trailing, clearVisible ? 4 : 16)
+        .frame(height: 52)
+        .glassBackground(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+        .animation(.snappy, value: clearVisible)
+    }
+}
+
+extension View {
+    /// A 40pt capsule for secondary actions that sit side by side in a card (Retry, Open website).
+    func compactCapsule(fill: Color, text: Color) -> some View {
+        self.font(Theme.ui(14, .semibold))
+            .lineLimit(1)
+            .foregroundStyle(text)
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().strokeBorder(Theme.hairline))
+            .contentShape(Capsule())
+    }
+}
+
+/// Eyebrow plus serif title at the top of a screen.
+struct ScreenHeader: View {
+    enum Size { case root, pushed }
+
+    let eyebrow: String
+    let title: String
+    var tint: Color = Theme.amber
+    var size: Size = .pushed
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(eyebrow)
+                .font(Theme.ui(13, .bold))
+                .textCase(.uppercase)
+                .tracking(1.6)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(title)
+                .font(Theme.display(size == .root ? 42 : 32, .bold))
+                .foregroundStyle(Theme.paper)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+}
+
+/// Marks something you already own, on covers and in rows alike.
+struct InLibraryBadge: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "checkmark").font(.system(size: 8, weight: .bold))
+            Text("In library").font(Theme.ui(10, .bold))
+        }
+        .foregroundStyle(Theme.ink)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Theme.sage))
+        .accessibilityElement(children: .combine)
     }
 }
 

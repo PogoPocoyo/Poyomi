@@ -11,7 +11,10 @@ enum Theme {
     static let mist = Color(red: 0.588, green: 0.643, blue: 0.918)
 
     static let secondaryText = paper.opacity(0.62)
-    static let tertiaryText = paper.opacity(0.38)
+    /// 0.52 keeps 12–13pt captions above 4.5:1 contrast on `ink`.
+    static let tertiaryText = paper.opacity(0.52)
+    /// Opacity for rows that are visible but can't be used right now.
+    static let disabledOpacity = 0.6
     static let hairline = Color.white.opacity(0.09)
     static let card = Color.white.opacity(0.055)
 
@@ -29,6 +32,17 @@ enum Theme {
     /// The plain, short fade used in place of entrance animations when motion is reduced.
     static let fade = Animation.easeOut(duration: 0.2)
     static let bouncy = Animation.spring(response: 0.42, dampingFraction: 0.62)
+
+    /// Width of a cover in a horizontal row (Discover rows, global search rows), so covers match across screens.
+    static let coverRowWidth: CGFloat = 112
+
+    /// Corner radii, so neighbouring cards and controls agree.
+    enum Radius {
+        static let card: CGFloat = 24
+        static let row: CGFloat = 20
+        static let control: CGFloat = 18
+        static let chip: CGFloat = 14
+    }
 }
 
 enum Haptics {
@@ -44,7 +58,7 @@ enum Haptics {
 
 struct CardModifier: ViewModifier {
     var padding: CGFloat = 18
-    var radius: CGFloat = 26
+    var radius: CGFloat = Theme.Radius.card
 
     func body(content: Content) -> some View {
         content
@@ -63,7 +77,7 @@ struct CardModifier: ViewModifier {
 }
 
 extension View {
-    func card(padding: CGFloat = 18, radius: CGFloat = 26) -> some View {
+    func card(padding: CGFloat = 18, radius: CGFloat = Theme.Radius.card) -> some View {
         modifier(CardModifier(padding: padding, radius: radius))
     }
 

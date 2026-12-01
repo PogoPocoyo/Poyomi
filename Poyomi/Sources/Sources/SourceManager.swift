@@ -322,6 +322,8 @@ final class SourceManager {
                                           as: MangaPageResult.self, detail: "filters page=\(page)")
             if reply.value.entries.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
             return reply.value
+        case .search(let query):
+            return try await search(source, query: query, page: page)
         }
     }
 

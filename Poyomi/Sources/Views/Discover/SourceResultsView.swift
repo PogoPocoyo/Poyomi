@@ -21,16 +21,7 @@ struct SourceResultsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(source?.name ?? "")
-                        .font(Theme.ui(13, .bold))
-                        .textCase(.uppercase)
-                        .tracking(1.6)
-                        .foregroundStyle(Theme.ember)
-                    Text(route.title)
-                        .font(Theme.display(32, .bold))
-                        .foregroundStyle(Theme.paper)
-                }
+                ScreenHeader(eyebrow: source?.name ?? "", title: route.title, tint: Theme.ember)
                 content
             }
             .padding(.horizontal, 20)
@@ -60,25 +51,9 @@ struct SourceResultsView: View {
                 }
             }
         } else if let errorMessage, results.isEmpty {
-            VStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 32, weight: .light))
-                    .foregroundStyle(Theme.ember)
-                Text(errorMessage)
-                    .font(Theme.ui(14))
-                    .foregroundStyle(Theme.secondaryText)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    Button("Retry") { Task { await load() } }
-                        .buttonStyle(SecondaryButtonStyle())
-                    if let url = challengeSite ?? source?.baseURL.flatMap({ URL(string: $0) }) {
-                        Button("Open website") { websiteURL = url }
-                            .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 40)
+            SourceProblemView(message: errorMessage, challengeSite: challengeSite,
+                              onRetry: { Task { await load() } }, onOpenWebsite: { websiteURL = $0 })
+                .padding(.vertical, 40)
         } else if results.isEmpty {
             Text("Nothing here yet.")
                 .font(Theme.ui(15))

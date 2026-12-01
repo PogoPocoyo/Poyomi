@@ -41,7 +41,8 @@ struct RootView: View {
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
     @State private var tab: AppTab = .library
     @State private var path: [Route] = []
-    @State private var showAdd = false
+    /// The open search sheet (tab bar search, "Add a book" buttons), nil when closed.
+    @State private var searchRequest: SearchRequest?
     @State private var didApplyLaunchOptions = false
     @Namespace private var zoom
 
@@ -53,13 +54,13 @@ struct RootView: View {
                 ZStack {
                     switch tab {
                     case .library:
-                        LibraryView(onAdd: { showAdd = true })
+                        LibraryView(onAdd: { searchRequest = SearchRequest(scope: .books) })
                             .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: -24)), removal: .opacity))
                     case .discover:
                         DiscoverView()
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.03)), removal: .opacity))
                     case .desk:
-                        DeskView(onAdd: { showAdd = true })
+                        DeskView(onAdd: { searchRequest = SearchRequest(scope: .books) })
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97)), removal: .opacity))
                     case .insights:
                         InsightsView()
@@ -73,7 +74,7 @@ struct RootView: View {
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
 
-                FloatingTabBar(selection: $tab, onAdd: { showAdd = true })
+                FloatingTabBar(selection: $tab, onSearch: { searchRequest = $0 })
                     .padding(.bottom, 6)
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -102,10 +103,11 @@ struct RootView: View {
         }
         .environment(\.zoomNamespace, zoom)
         .tint(Theme.amber)
-        .sheet(isPresented: $showAdd) {
-            AddBookView { id in
-                showAdd = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { path.append(.book(id)) }
+        .sheet(item: $searchRequest) { request in
+            SearchSheet(request: request) { route in
+                searchRequest = nil
+                // Pushed once the sheet is gone, so the new page slides in where you can see it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { path.append(route) }
             }
         }
         .onAppear {
@@ -114,6 +116,11 @@ struct RootView: View {
             consume(router.pending)
         }
         .onChange(of: router.pending) { _, request in consume(request) }
+        .onChange(of: router.pendingSearch) { _, request in
+            guard let request else { return }
+            router.pendingSearch = nil
+            searchRequest = request
+        }
         // Outermost, so every screen, sheet and cover below sees the same answer.
         .environment(\.poyomiReduceMotion, reduceMotion.isReduced(system: systemReduceMotion))
     }
@@ -122,7 +129,7 @@ struct RootView: View {
         guard let request else { return }
         router.pending = nil
         if request.reset {
-            showAdd = false
+            searchRequest = nil
             withAnimation(Theme.spring) { tab = .library }
             path = [request.route]
         } else if request.replacesTop {
@@ -151,12 +158,26 @@ struct RootView: View {
         }
         if LaunchOptions.arguments.contains("-PoyomiOpenUpdates") { path = [.updates] }
         if LaunchOptions.arguments.contains("-PoyomiOpenSettings") { path = [.settings] }
-        if LaunchOptions.arguments.contains("-PoyomiAdd") { showAdd = true }
+        if LaunchOptions.arguments.contains("-PoyomiAdd") {
+            let query = LaunchOptions.value(after: "-PoyomiSearch") ?? ""
+            searchRequest = SearchRequest(scope: .books, query: query, focus: query.isEmpty)
+        }
         if let sourceID = LaunchOptions.value(after: "-PoyomiInstallSource") {
             Task { await installDemoSource(sourceID) }
         } else if let query = LaunchOptions.value(after: "-PoyomiGlobalSearch") {
             path = [.globalSearch(query: query)]
+        } else if let request = launchSearchSheet {
+            searchRequest = request
         }
+    }
+
+    /// `-PoyomiSearchSheet [query]`: the search sheet on Sources, optionally searching right away.
+    private var launchSearchSheet: SearchRequest? {
+        guard LaunchOptions.arguments.contains("-PoyomiSearchSheet") else { return nil }
+        // The next argument is the query unless it's another flag.
+        let next = LaunchOptions.value(after: "-PoyomiSearchSheet")
+        let query = next.flatMap { $0.hasPrefix("-") ? nil : $0 } ?? ""
+        return SearchRequest(scope: .sources, query: query, focus: query.isEmpty)
     }
 
     /// Used by CI screenshots: installs a source from the default repositories and optionally opens a series.
@@ -172,6 +193,10 @@ struct RootView: View {
         // Opened once the source is installed, so the search covers it.
         if let query = LaunchOptions.value(after: "-PoyomiGlobalSearch") {
             path = [.globalSearch(query: query)]
+            return
+        }
+        if let request = launchSearchSheet {
+            searchRequest = request
             return
         }
         var listing: SourceListing?
@@ -195,67 +220,108 @@ struct RootView: View {
 
 struct FloatingTabBar: View {
     @Binding var selection: AppTab
-    var onAdd: () -> Void
+    /// Opens the search sheet: sources from a tap, books or a recent query from the long-press menu.
+    var onSearch: (SearchRequest) -> Void
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
+    @AppStorage(AppSettings.recentSourceSearchesKey) private var recentsRaw = ""
+    @State private var searchTaps = 0
     @Namespace private var pill
 
     var body: some View {
         HStack(spacing: 12) {
+            // A fixed-width track: the selected pill grows inside it and the others share what's left, so the
+            // search button never shifts sideways when the tab changes.
             HStack(spacing: 2) {
                 ForEach(AppTab.allCases) { tab in
-                    let selected = selection == tab
-                    Button {
-                        guard !selected else { return }
-                        Haptics.select()
-                        withAnimation(.spring(response: 0.44, dampingFraction: 0.78)) { selection = tab }
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: tab.symbol)
-                                .font(.system(size: 16, weight: .semibold))
-                                .symbolEffect(.bounce, value: selected)
-                            if selected {
-                                Text(tab.title)
-                                    .font(Theme.ui(14, .bold))
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                    .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .leading)),
-                                                            removal: .opacity.animation(.easeOut(duration: 0.1))))
-                            }
-                        }
-                        .foregroundStyle(selected ? Theme.ink : Theme.paper.opacity(0.72))
-                        .padding(.horizontal, selected ? 18 : 15)
-                        .frame(height: 48)
-                        .background {
-                            if selected {
-                                Capsule()
-                                    .fill(Theme.accentGradient)
-                                    .shadow(color: Theme.amber.opacity(0.45), radius: 10, y: 4)
-                                    .matchedGeometryEffect(id: "pill", in: pill)
-                            }
-                        }
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(tab.title)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    tabButton(tab)
                 }
             }
             .padding(5)
+            .frame(maxWidth: .infinity)
             .glassBackground(Capsule())
 
-            Button {
-                Haptics.rigid()
-                onAdd()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(Theme.paper)
-                    .frame(width: 58, height: 58)
-                    .glassBackground(Circle(), interactive: true)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(PressableStyle(scale: 0.86))
-            .accessibilityLabel("Add a book")
+            searchButton
         }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: 560)
         .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+    }
+
+    private func tabButton(_ tab: AppTab) -> some View {
+        let selected = selection == tab
+        return Button {
+            guard !selected else { return }
+            Haptics.select()
+            withAnimation(reduceMotion ? Theme.fade : .spring(response: 0.44, dampingFraction: 0.78)) { selection = tab }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .symbolEffect(.bounce, value: reduceMotion ? false : selected)
+                if selected {
+                    Text(tab.title)
+                        .font(Theme.ui(14, .bold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .leading)),
+                                                removal: .opacity.animation(.easeOut(duration: 0.1))))
+                }
+            }
+            .foregroundStyle(selected ? Theme.ink : Theme.paper.opacity(0.72))
+            .padding(.horizontal, selected ? 18 : 10)
+            .frame(height: 48)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Theme.accentGradient)
+                        .shadow(color: Theme.amber.opacity(0.45), radius: 10, y: 4)
+                        .matchedGeometryEffect(id: "pill", in: pill)
+                }
+            }
+            .frame(maxWidth: selected ? nil : .infinity)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(selected ? 1 : 0)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var searchButton: some View {
+        Button {
+            // Soft, not rigid: this only opens a sheet, it doesn't commit anything.
+            Haptics.soft()
+            searchTaps += 1
+            onSearch(SearchRequest(scope: .sources))
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+                .symbolEffect(.bounce, value: reduceMotion ? 0 : searchTaps)
+                .frame(width: 58, height: 58)
+                .glassBackground(Circle(), interactive: true)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.86))
+        .accessibilityLabel("Search")
+        .accessibilityHint("Search every installed source, or add a book")
+        .contextMenu {
+            Button {
+                onSearch(SearchRequest(scope: .books))
+            } label: { Label("Add a Book", systemImage: "plus") }
+            Button {
+                onSearch(SearchRequest(scope: .books, scan: true, focus: false))
+            } label: { Label("Scan Barcode", systemImage: "barcode.viewfinder") }
+            let recents = Array(AppSettings.recentSourceSearches(from: recentsRaw).prefix(3))
+            if !recents.isEmpty {
+                Section("Recent") {
+                    ForEach(recents, id: \.self) { recent in
+                        Button {
+                            onSearch(SearchRequest(scope: .sources, query: recent, focus: false))
+                        } label: { Label(recent, systemImage: "clock.arrow.circlepath") }
+                    }
+                }
+            }
+        }
     }
 }

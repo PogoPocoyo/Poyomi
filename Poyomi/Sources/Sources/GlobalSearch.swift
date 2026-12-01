@@ -99,6 +99,15 @@ final class GlobalSearchModel {
         }
     }
 
+    /// Whether any source is still answering, for the search field's pulsing glyph.
+    var isSearching: Bool { states.values.contains(.searching) }
+
+    /// The search button or a tapped suggestion: search now, retry failures, and remember the query.
+    func submit(_ text: String, sources: SourceManager) {
+        run(query: text, sources: sources, retryFailures: true)
+        AppSettings.rememberSourceSearch(text)
+    }
+
     func retry(_ source: InstalledSource, sources: SourceManager) {
         guard !query.isEmpty else { return }
         start(source, sources: sources)

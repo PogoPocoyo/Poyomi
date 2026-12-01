@@ -67,8 +67,9 @@ Bundle identifier: `com.pogopocoyo.poyomi`.
 | `-PoyomiDemo` | Use a separate demo library seeded with sample books |
 | `-PoyomiTab library\|discover\|desk\|insights` | Start on a tab |
 | `-PoyomiOpenBook N` | Open the Nth book |
-| `-PoyomiAdd` | Open the Add sheet |
-| `-PoyomiSearch "query"` | Prefill the Add search |
+| `-PoyomiAdd` | Open the search sheet on its Books tab |
+| `-PoyomiSearch "query"` | With `-PoyomiAdd`, prefill the book search |
+| `-PoyomiSearchSheet ["query"]` | Open the search sheet on its Sources tab, optionally searching (after `-PoyomiInstallSource`, once installed) |
 | `-PoyomiInstallSource multi.mangadex` | Install a source from the default repositories and select it |
 | `-PoyomiListingIndex N` | With the above, use the source's Nth listing |
 | `-PoyomiOpenFirstSeries` | With the above, open the first series in that listing |

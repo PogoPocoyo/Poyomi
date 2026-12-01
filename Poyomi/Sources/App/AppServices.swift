@@ -19,6 +19,10 @@ struct RouteRequest: Equatable {
 @Observable
 final class AppRouter {
     var pending: RouteRequest?
+    /// A search sheet asked for by a screen below the root (a series' "Find on another source"); RootView opens it.
+    var pendingSearch: SearchRequest?
+
+    func openSearch(_ request: SearchRequest) { pendingSearch = request }
 
     func push(_ route: Route) { pending = RouteRequest(route: route, reset: false) }
 

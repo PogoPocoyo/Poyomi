@@ -199,6 +199,8 @@ struct SourceResultsRoute: Hashable {
     enum Kind: Hashable {
         case listing(SourceListing)
         case filters([JSONValue])
+        /// Every page of one source's results for a query, from global search's "See all".
+        case search(String)
     }
 
     var sourceKey: String

@@ -1,18 +1,24 @@
 import SwiftUI
 
-struct AddBookView: View {
+/// Adding a book: Open Library search, barcode scanning and manual entry. Lives in the search sheet's Books tab,
+/// which owns the field and the query (shared with the Sources tab); this view owns everything below the field.
+/// Must sit inside a `NavigationStack`, which pushes the catalogue page.
+struct BookSearchContent: View {
+    @Binding var query: String
+    /// Owned by the sheet so its field can pulse while Open Library answers.
+    @Binding var phase: Phase
+    var focus: FocusState<Bool>.Binding
+    /// Opens the barcode scanner once this appears (the tab bar's "Scan Barcode"); cleared when used.
+    @Binding var scanRequested: Bool
     var onAdded: (UUID) -> Void
 
     @Environment(LibraryStore.self) private var library
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = LaunchOptions.value(after: "-PoyomiSearch") ?? ""
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var results: [CatalogBook] = []
-    @State private var phase: Phase = .idle
     @State private var selected: CatalogBook?
     @State private var showScanner = false
     @State private var showManual = false
     @State private var scanError: String?
-    @FocusState private var searchFocused: Bool
 
     enum Phase: Equatable {
         case idle, loading, loaded, failed(String)
@@ -21,45 +27,29 @@ struct AddBookView: View {
     private let suggestions = ["Ursula K. Le Guin", "Toni Morrison", "Haruki Murakami", "Station Eleven",
                                "Mary Oliver", "The Dispossessed", "Octavia Butler", "Middlemarch"]
 
+    private var isIdle: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
+
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .top) {
-                AmbientBackground(tint: Theme.amber)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        searchField
-                        if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                            idleContent
-                                .transition(.opacity.combined(with: .offset(y: 12)))
-                        } else {
-                            resultsContent
-                                .transition(.opacity)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 40)
-                    .animation(.spring(response: 0.45, dampingFraction: 0.85), value: query.isEmpty)
-                    .animation(.spring(response: 0.45, dampingFraction: 0.85), value: phase)
-                }
-                .scrollDismissesKeyboard(.immediately)
-                .scrollIndicators(.hidden)
+        VStack(alignment: .leading, spacing: 20) {
+            if isIdle {
+                idleContent
+                    .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 12)))
+            } else {
+                resultsContent
+                    .transition(.opacity)
             }
-            .navigationTitle("Add a Book")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
-            }
-            .navigationDestination(item: $selected) { book in
-                CatalogDetailView(catalog: book, onAdded: onAdded)
-            }
-            .task(id: query) { await runSearch() }
         }
-        .presentationCornerRadius(36)
-        .presentationBackground(Theme.ink)
+        .animation(reduceMotion ? Theme.fade : .spring(response: 0.45, dampingFraction: 0.85), value: isIdle)
+        .animation(reduceMotion ? Theme.fade : .spring(response: 0.45, dampingFraction: 0.85), value: phase)
+        .navigationDestination(item: $selected) { book in
+            CatalogDetailView(catalog: book, onAdded: onAdded)
+        }
+        .task(id: query) { await runSearch() }
+        .onAppear {
+            guard scanRequested else { return }
+            scanRequested = false
+            startScan()
+        }
         .fullScreenCover(isPresented: $showScanner) {
             ScannerSheet { isbn in
                 showScanner = false
@@ -81,35 +71,6 @@ struct AddBookView: View {
     }
 
     // MARK: Search
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Theme.amber)
-                .symbolEffect(.pulse, isActive: phase == .loading)
-            TextField("Title, author or ISBN", text: $query)
-                .font(Theme.ui(17))
-                .foregroundStyle(Theme.paper)
-                .focused($searchFocused)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button {
-                    withAnimation(.snappy) { query = "" }
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryText)
-                }
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 18)
-        .frame(height: 56)
-        .glassBackground(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .animation(.snappy, value: query.isEmpty)
-        .onAppear {
-            if query.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { searchFocused = true } }
-        }
-    }
 
     private func runSearch() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,6 +100,14 @@ struct AddBookView: View {
         }
     }
 
+    private func startScan() {
+        if ScannerSheet.isAvailable {
+            showScanner = true
+        } else {
+            scanError = "Barcode scanning needs a camera-equipped device with scanning support."
+        }
+    }
+
     private func lookup(isbn: String) async {
         phase = .loading
         do {
@@ -164,11 +133,7 @@ struct AddBookView: View {
             HStack(spacing: 12) {
                 QuickActionCard(symbol: "barcode.viewfinder", title: "Scan barcode", subtitle: "Point at an ISBN", tint: Theme.amber) {
                     Haptics.tap()
-                    if ScannerSheet.isAvailable {
-                        showScanner = true
-                    } else {
-                        scanError = "Barcode scanning needs a camera-equipped device with scanning support."
-                    }
+                    startScan()
                 }
                 .staggered(0)
                 QuickActionCard(symbol: "square.and.pencil", title: "Add by hand", subtitle: "Any book at all", tint: Theme.mist) {
@@ -250,7 +215,7 @@ struct AddBookView: View {
                     ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
                         Button {
                             Haptics.tap()
-                            searchFocused = false
+                            focus.wrappedValue = false
                             selected = result
                         } label: {
                             CatalogRow(book: result, owned: library.contains(catalog: result) != nil)
@@ -287,7 +252,7 @@ struct QuickActionCard: View {
                     Text(subtitle).font(Theme.ui(13)).foregroundStyle(Theme.secondaryText)
                 }
             }
-            .card(padding: 16, radius: 24)
+            .card(padding: 16, radius: Theme.Radius.card)
         }
         .buttonStyle(PressableStyle(scale: 0.95))
     }
@@ -314,10 +279,7 @@ struct CatalogRow: View {
                 HStack(spacing: 8) {
                     if let year = book.year { Text(String(year)) }
                     if let pages = book.pages { Text("\(pages) pp") }
-                    if owned {
-                        Label("In library", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(Theme.sage)
-                    }
+                    if owned { InLibraryBadge() }
                 }
                 .font(Theme.ui(12, .medium))
                 .foregroundStyle(Theme.tertiaryText)
@@ -327,7 +289,7 @@ struct CatalogRow: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.tertiaryText)
         }
-        .card(padding: 12, radius: 20)
+        .card(padding: 12, radius: Theme.Radius.row)
         .contentShape(Rectangle())
     }
 }
@@ -346,7 +308,7 @@ struct SkeletonRow: View {
             Spacer()
         }
         .foregroundStyle(Color.white.opacity(shimmer ? 0.1 : 0.04))
-        .card(padding: 12, radius: 20)
+        .card(padding: 12, radius: Theme.Radius.row)
         .onAppear {
             withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { shimmer = true }
         }

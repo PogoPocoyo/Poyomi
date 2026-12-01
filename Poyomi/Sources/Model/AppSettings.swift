@@ -12,6 +12,9 @@ enum AppSettings {
     static let autoBackupKeepKey = "backup.keep"
     /// Seconds since 1970, so `@AppStorage` can read it as a `Double`; 0 means never.
     static let lastAutoBackupKey = "backup.lastAuto"
+    /// Recent global-search queries, newest first, one per line, so `@AppStorage` can bind to a plain string.
+    static let recentSourceSearchesKey = "search.recentSources"
+    static let recentSourceSearchLimit = 8
 
     /// Chapter downloads wait for Wi-Fi (or a wired connection) instead of using mobile data.
     static var downloadsWifiOnly: Bool {
@@ -59,6 +62,31 @@ enum AppSettings {
             return AutoBackup.keepOptions.contains(stored) ? stored : AutoBackup.defaultKeep
         }
         set { UserDefaults.standard.set(newValue, forKey: autoBackupKeepKey) }
+    }
+
+    static func recentSourceSearches(from raw: String) -> [String] {
+        raw.split(separator: "\n").map(String.init)
+    }
+
+    /// Remembers a query at the front of the list (moving it if already there), keeping the newest few.
+    static func rememberSourceSearch(_ query: String) {
+        let cleaned = query.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        var list = recentSourceSearches(from: defaults.string(forKey: recentSourceSearchesKey) ?? "")
+        list.removeAll { $0.caseInsensitiveCompare(cleaned) == .orderedSame }
+        list.insert(cleaned, at: 0)
+        defaults.set(list.prefix(recentSourceSearchLimit).joined(separator: "\n"), forKey: recentSourceSearchesKey)
+    }
+
+    static func forgetSourceSearch(_ query: String) {
+        let defaults = UserDefaults.standard
+        let list = recentSourceSearches(from: defaults.string(forKey: recentSourceSearchesKey) ?? "").filter { $0 != query }
+        defaults.set(list.joined(separator: "\n"), forKey: recentSourceSearchesKey)
+    }
+
+    static func clearSourceSearches() {
+        UserDefaults.standard.removeObject(forKey: recentSourceSearchesKey)
     }
 
     /// When a backup was last written to the Backups folder, automatically or with "Back up now".

@@ -34,6 +34,31 @@ enum SourceError: LocalizedError {
     }
 }
 
+extension SourceError {
+    /// What to show people for a source failure: a plain title, an optional next step, and the raw text (for a
+    /// "Details" disclosure) when the title replaced it.
+    struct UserMessage {
+        var title: String
+        var detail: String?
+        var raw: String?
+    }
+
+    static func userMessage(for error: Error) -> UserMessage {
+        userMessage(forText: error.localizedDescription)
+    }
+
+    /// Engine traps ("wasm `unreachable` instruction executed", panics) mean the source itself broke; their wording
+    /// helps nobody, so they get a plain title and keep the original text as a detail.
+    static func userMessage(forText text: String) -> UserMessage {
+        let lowered = text.lowercased()
+        let markers = ["wasm", "unreachable", "panicked", "trap", "out of bounds", "stack overflow"]
+        if markers.contains(where: { lowered.contains($0) }) {
+            return UserMessage(title: "This source ran into a problem", detail: "It may need an update in Sources.", raw: text)
+        }
+        return UserMessage(title: text, detail: nil, raw: nil)
+    }
+}
+
 /// A single long-lived thread. The Rust engine keeps interpreter instances in thread-local storage,
 /// so every request has to run on the same thread.
 private final class EngineThread: Thread {

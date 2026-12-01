@@ -210,7 +210,8 @@ struct LibraryView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Spacer()
-                CircleIconButton(symbol: searching ? "xmark" : "magnifyingglass") {
+                // Not a plain magnifying glass: the tab bar's search looks in sources, this one filters your books.
+                CircleIconButton(symbol: searching ? "xmark" : "text.magnifyingglass") {
                     withAnimation(Theme.spring) {
                         searching.toggle()
                         if !searching { query = "" }
@@ -218,6 +219,7 @@ struct LibraryView: View {
                     searchFocused = searching
                 }
                 .contentTransition(.symbolEffect(.replace))
+                .accessibilityLabel(searching ? "Close filter" : "Filter library")
                 if library.books.contains(where: \.isSeries) || !library.updates.isEmpty {
                     updatesButton
                 }
@@ -226,7 +228,7 @@ struct LibraryView: View {
             }
             // The title shrinks, drifts and blurs away as you scroll.
             Text("Library")
-                .font(Theme.display(44, .bold))
+                .font(Theme.display(42, .bold))
                 .foregroundStyle(Theme.paper)
                 .visualEffect { content, proxy in
                     let y: CGFloat = proxy.frame(in: .scrollView).minY
@@ -262,7 +264,7 @@ struct LibraryView: View {
             Image(systemName: "bell")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.paper)
-                .frame(width: 42, height: 42)
+                .frame(width: 44, height: 44)
                 .glassBackground(Circle())
                 .overlay(alignment: .topTrailing) {
                     if unseen > 0 {
@@ -286,7 +288,7 @@ struct LibraryView: View {
             Image(systemName: "gearshape")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.paper)
-                .frame(width: 42, height: 42)
+                .frame(width: 44, height: 44)
                 .glassBackground(Circle())
                 .contentShape(Circle())
         }
@@ -321,7 +323,7 @@ struct LibraryView: View {
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.paper)
-                .frame(width: 42, height: 42)
+                .frame(width: 44, height: 44)
                 .glassBackground(Circle())
                 .contentShape(Circle())
         }

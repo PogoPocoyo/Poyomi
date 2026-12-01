@@ -173,13 +173,13 @@ private struct CoverRow: View {
                     HomeLinkButton(source: source, link: link, openURL: openURL) {
                         VStack(alignment: .leading, spacing: 7) {
                             HomeCover(source: source, title: link.title, image: link.image)
-                                .frame(width: 112)
+                                .frame(width: Theme.coverRowWidth)
                             Text(link.title)
                                 .font(Theme.display(13, .semibold))
                                 .foregroundStyle(Theme.paper)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
-                                .frame(width: 112, alignment: .leading)
+                                .frame(width: Theme.coverRowWidth, alignment: .leading)
                         }
                     }
                     .dealIn(index, columns: 6)
@@ -215,7 +215,8 @@ private struct FeaturedCarousel: View {
                         FeaturedCard(source: source, manga: manga)
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
-                    .containerRelativeFrame(.horizontal) { width, _ in width - 40 }
+                    // The container already excludes the 20pt content margins; subtracting them again inset the card.
+                    .containerRelativeFrame(.horizontal)
                     .motionScrollTransition(axis: .horizontal) { content, phase in
                         content
                             .rotation3DEffect(.degrees(phase.value * -22), axis: (x: 0, y: 1, z: 0),
@@ -258,9 +259,9 @@ private struct FeaturedCard: View {
                 .frame(width: 118)
             VStack(alignment: .leading, spacing: 8) {
                 Text(manga.title)
-                    .font(Theme.display(19, .bold))
+                    .font(Theme.display(20, .bold))
                     .foregroundStyle(Theme.paper)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 if !manga.creators.isEmpty {
                     Text(manga.creators.prefix(2).joined(separator: ", "))
@@ -270,7 +271,7 @@ private struct FeaturedCard: View {
                 }
                 if let description = manga.description, !description.isEmpty {
                     Text(description)
-                        .font(.system(size: 13, design: .serif))
+                        .font(Theme.ui(14))
                         .foregroundStyle(Theme.secondaryText)
                         .lineLimit(5)
                         .multilineTextAlignment(.leading)
@@ -286,7 +287,7 @@ private struct FeaturedCard: View {
             Spacer(minLength: 0)
         }
         .frame(height: 177)
-        .card(padding: 14, radius: 26)
+        .card(padding: 14, radius: Theme.Radius.row)
     }
 }
 
@@ -317,7 +318,8 @@ private struct BannerCarousel: View {
                                     .padding(14)
                             }
                     }
-                    .containerRelativeFrame(.horizontal) { width, _ in width - 40 }
+                    // The container already excludes the 20pt content margins; subtracting them again inset the card.
+                    .containerRelativeFrame(.horizontal)
                 }
             }
             .scrollTargetLayout()

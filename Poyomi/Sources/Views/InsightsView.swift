@@ -83,7 +83,8 @@ struct InsightsView: View {
                         .disabled(year >= currentYear)
                         .opacity(year >= currentYear ? 0.3 : 1)
                 }
-                .padding(4)
+                // The chevrons' 44pt hit areas set the capsule's height, so it needs no extra padding.
+                .padding(.horizontal, 2)
                 .glassBackground(Capsule())
             }
         }
@@ -100,7 +101,9 @@ struct InsightsView: View {
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Theme.paper)
                 .frame(width: 32, height: 32)
-                .contentShape(Circle())
+                // Same look, a 44pt hit area.
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.85))
     }
@@ -168,8 +171,10 @@ struct InsightsView: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Theme.paper)
-                .frame(width: 40, height: 32)
+                .frame(width: 44, height: 36)
                 .background(Capsule().fill(Color.white.opacity(0.08)))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.88))
         .buttonRepeatBehavior(.enabled)

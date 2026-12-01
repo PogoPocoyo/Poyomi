@@ -177,3 +177,59 @@ extension View {
         modifier(DealIn(index: index, columns: columns, generation: generation))
     }
 }
+
+/// A source failure in plain words. Retry leads; the website button only appears for a bot check, where opening the
+/// site is the fix. Engine traps keep their raw text behind "Details".
+struct SourceProblemView: View {
+    let message: String
+    var challengeSite: URL?
+    var onRetry: () -> Void
+    var onOpenWebsite: (URL) -> Void
+    @State private var showDetails = false
+
+    var body: some View {
+        let friendly = SourceError.userMessage(forText: message)
+        VStack(spacing: 14) {
+            Image(systemName: challengeSite == nil ? "exclamationmark.triangle" : "checkmark.shield")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(Theme.ember)
+            VStack(spacing: 6) {
+                Text(friendly.title)
+                    .font(Theme.ui(15, .semibold))
+                    .foregroundStyle(Theme.paper)
+                if let detail = friendly.detail {
+                    Text(detail)
+                        .font(Theme.ui(14))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .multilineTextAlignment(.center)
+            if let challengeSite {
+                HStack(spacing: 10) {
+                    Button("Retry") { onRetry() }
+                        .buttonStyle(SecondaryButtonStyle())
+                    Button("Open website") { onOpenWebsite(challengeSite) }
+                        .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
+                }
+            } else {
+                Button("Retry") { onRetry() }
+                    .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
+                    .frame(maxWidth: 240)
+            }
+            if let raw = friendly.raw {
+                DisclosureGroup("Details", isExpanded: $showDetails) {
+                    Text(raw)
+                        .font(Theme.ui(12))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                }
+                .font(Theme.ui(12, .semibold))
+                .tint(Theme.tertiaryText)
+                .frame(maxWidth: 300)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}

@@ -89,16 +89,7 @@ struct UpdatesView: View {
     // MARK: Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Library")
-                .font(Theme.ui(13, .bold))
-                .textCase(.uppercase)
-                .tracking(1.6)
-                .foregroundStyle(Theme.amber)
-            Text("Updates")
-                .font(Theme.display(32, .bold))
-                .foregroundStyle(Theme.paper)
-        }
+        ScreenHeader(eyebrow: followedCount == 1 ? "1 series followed" : "\(followedCount) series followed", title: "Updates")
     }
 
     private var statusCard: some View {
@@ -115,14 +106,10 @@ struct UpdatesView: View {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.amber)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(checker.lastRun.map { "Checked \(Format.relative.localizedString(for: $0, relativeTo: Date()))" } ?? "Not checked yet")
-                        .font(Theme.ui(14, .semibold))
-                        .foregroundStyle(Theme.paper)
-                    Text(followedCount == 1 ? "1 series followed" : "\(followedCount) series followed")
-                        .font(Theme.ui(12))
-                        .foregroundStyle(Theme.tertiaryText)
-                }
+                // The follow count lives in the header's eyebrow.
+                Text(checker.lastRun.map { "Checked \(Format.relative.localizedString(for: $0, relativeTo: Date()))" } ?? "Not checked yet")
+                    .font(Theme.ui(14, .semibold))
+                    .foregroundStyle(Theme.paper)
             }
             Spacer(minLength: 0)
             if !checker.isChecking && followedCount > 0 {

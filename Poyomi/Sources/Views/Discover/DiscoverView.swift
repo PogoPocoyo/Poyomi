@@ -4,6 +4,7 @@ import SwiftUI
 struct DiscoverView: View {
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
+    @Environment(AppRouter.self) private var router
     /// The listing the user picked, remembered per source key so a listing is never sent to a different source.
     @State private var selectedListingIDs: [String: String] = [:]
     /// The request the visible results belong to.
@@ -91,7 +92,8 @@ struct DiscoverView: View {
                     .foregroundStyle(Theme.ember)
                 Spacer()
                 if let base = source?.baseURL, let url = URL(string: base) {
-                    CircleIconButton(symbol: "globe") { websiteURL = url }
+                    // Not a globe: next to the tab bar's search, a globe reads as "search everywhere".
+                    CircleIconButton(symbol: "arrow.up.right.square") { websiteURL = url }
                         .accessibilityLabel("Open website")
                 }
                 CircleIconButton(symbol: "puzzlepiece.extension.fill") { showManager = true }
@@ -187,36 +189,21 @@ struct DiscoverView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.ember)
-            TextField("Search \(source?.name ?? "source")", text: $query)
-                .font(Theme.ui(16))
-                .foregroundStyle(Theme.paper)
-                .focused($searchFocused)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .onSubmit { submittedQuery = query.trimmingCharacters(in: .whitespaces) }
-            if !query.isEmpty || !submittedQuery.isEmpty {
-                Button {
-                    withAnimation(.snappy) {
-                        query = ""
-                        submittedQuery = ""
-                    }
-                } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryText) }
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
-        .glassBackground(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .animation(.snappy, value: query.isEmpty)
+        SearchField(prompt: "Search \(source?.name ?? "source")", text: $query, tint: Theme.ember, isLoading: loading && !submittedQuery.isEmpty,
+                    focus: $searchFocused, showsClear: !submittedQuery.isEmpty,
+                    onSubmit: { submittedQuery = query.trimmingCharacters(in: .whitespaces) },
+                    onClear: { withAnimation(.snappy) { submittedQuery = "" } })
     }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Hands the typed text to global search, which queries every installed source at once.
+    /// Hands the typed text to the search sheet, which queries every installed source at once.
     private var searchAllRow: some View {
-        NavigationLink(value: Route.globalSearch(query: trimmedQuery)) {
+        Button {
+            Haptics.tap()
+            searchFocused = false
+            router.openSearch(SearchRequest(scope: .sources, query: trimmedQuery, focus: false))
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: "square.stack.3d.up.fill")
                     .font(.system(size: 15, weight: .semibold))
@@ -233,11 +220,11 @@ struct DiscoverView: View {
             .padding(.horizontal, 16)
             .frame(height: 46)
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
                     .fill(Color.white.opacity(0.06))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(Theme.hairline))
             }
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
         }
         .buttonStyle(PressableStyle(scale: 0.97))
         .accessibilityLabel("Search all sources for \(trimmedQuery)")
@@ -290,25 +277,9 @@ struct DiscoverView: View {
                 }
             }
         } else if let errorMessage, results.isEmpty, home == nil {
-            VStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 32, weight: .light))
-                    .foregroundStyle(Theme.ember)
-                Text(errorMessage)
-                    .font(Theme.ui(14))
-                    .foregroundStyle(Theme.secondaryText)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    Button("Retry") { Task { await reload() } }
-                        .buttonStyle(SecondaryButtonStyle())
-                    if let url = challengeSite ?? source?.baseURL.flatMap({ URL(string: $0) }) {
-                        Button("Open website") { websiteURL = url }
-                            .buttonStyle(PrimaryButtonStyle(tint: Theme.ember))
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 40)
+            SourceProblemView(message: errorMessage, challengeSite: challengeSite,
+                              onRetry: { Task { await reload() } }, onOpenWebsite: { websiteURL = $0 })
+                .padding(.vertical, 40)
         } else if let home, let source {
             SourceHomeView(source: source, layout: home) { websiteURL = $0 }
                 .padding(.top, 4)

@@ -912,21 +912,24 @@ struct ReaderOptionPicker<Option: Hashable & Identifiable>: View {
                     onSelect(option)
                 } label: {
                     VStack(spacing: 6) {
-                        Image(systemName: symbol(option)).font(.system(size: 17, weight: .semibold))
+                        // A fixed glyph box: symbols differ in height, which made the tiles uneven.
+                        Image(systemName: symbol(option))
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(height: 22)
                         Text(title(option))
                             .font(Theme.ui(12, .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(selected ? Theme.ink : Theme.paper)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
                     .padding(.horizontal, 6)
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
                         .fill(selected ? AnyShapeStyle(Theme.amber) : AnyShapeStyle(Color.white.opacity(0.06))))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
                         .strokeBorder(selected ? Color.clear : Theme.hairline))
-                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
                 }
                 .buttonStyle(PressableStyle(scale: 0.94))
                 .accessibilityAddTraits(selected ? .isSelected : [])

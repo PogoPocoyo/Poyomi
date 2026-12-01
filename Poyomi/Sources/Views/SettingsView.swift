@@ -118,16 +118,11 @@ struct SettingsView: View {
     // MARK: Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Library")
-                .font(Theme.ui(13, .bold))
-                .textCase(.uppercase)
-                .tracking(1.6)
-                .foregroundStyle(Theme.amber)
-            Text("Settings")
-                .font(Theme.display(32, .bold))
-                .foregroundStyle(Theme.paper)
-        }
+        ScreenHeader(eyebrow: appVersion.map { "Poyomi \($0)" } ?? "Poyomi", title: "Settings")
+    }
+
+    private var appVersion: String? {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
     }
 
     // MARK: Reading
@@ -160,7 +155,7 @@ struct SettingsView: View {
                 divider
                 toggleRow("arrow.left.arrow.right", "Invert taps", isOn: readerBinding(\.invertTaps))
                     .disabled(!reader.tapZones)
-                    .opacity(reader.tapZones ? 1 : 0.45)
+                    .opacity(reader.tapZones ? 1 : Theme.disabledOpacity)
             }
             divider
             Group {
@@ -331,7 +326,7 @@ struct SettingsView: View {
                     }
                     .buttonStyle(PressableStyle(scale: 0.92))
                     .disabled(followedCount == 0)
-                    .opacity(followedCount == 0 ? 0.45 : 1)
+                    .opacity(followedCount == 0 ? Theme.disabledOpacity : 1)
                 }
             }
             .animation(Theme.spring, value: checker.isChecking)
@@ -388,7 +383,7 @@ struct SettingsView: View {
             }
             .buttonStyle(PressableStyle(scale: 0.98))
             .disabled(clearingCache || cacheBytes == 0)
-            .opacity(cacheBytes == 0 ? 0.45 : 1)
+            .opacity(cacheBytes == 0 ? Theme.disabledOpacity : 1)
         }
     }
 
@@ -685,7 +680,7 @@ struct SettingsView: View {
         }
         .buttonStyle(PressableStyle(scale: 0.98))
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.45)
+        .opacity(enabled ? 1 : Theme.disabledOpacity)
     }
 
     private func toggleRow(_ symbol: String, _ title: String, subtitle: String? = nil, subtitleTint: Color = Theme.tertiaryText,
