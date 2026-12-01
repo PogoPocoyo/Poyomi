@@ -15,6 +15,9 @@ enum AppSettings {
     /// Recent global-search queries, newest first, one per line, so `@AppStorage` can bind to a plain string.
     static let recentSourceSearchesKey = "search.recentSources"
     static let recentSourceSearchLimit = 8
+    /// Install source updates automatically, at most once a day.
+    static let autoUpdateSourcesKey = "sources.autoUpdate"
+    static let lastSourceAutoUpdateKey = "sources.lastAutoUpdate"
 
     /// Chapter downloads wait for Wi-Fi (or a wired connection) instead of using mobile data.
     static var downloadsWifiOnly: Bool {
@@ -96,6 +99,30 @@ enum AppSettings {
             return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
         }
         set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lastAutoBackupKey) }
+    }
+
+    static var autoUpdateSources: Bool {
+        get { UserDefaults.standard.bool(forKey: autoUpdateSourcesKey) }
+        set { UserDefaults.standard.set(newValue, forKey: autoUpdateSourcesKey) }
+    }
+
+    static var lastSourceAutoUpdate: Date? {
+        get {
+            let seconds = UserDefaults.standard.double(forKey: lastSourceAutoUpdateKey)
+            return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+        }
+        set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lastSourceAutoUpdateKey) }
+    }
+}
+
+/// When automatic source updates run.
+enum AutoUpdate {
+    /// A little under a day, so opening the app at the same time each day still updates.
+    static let interval: TimeInterval = 20 * 60 * 60
+
+    static func isDue(last: Date?, now: Date) -> Bool {
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= interval || last > now
     }
 }
 

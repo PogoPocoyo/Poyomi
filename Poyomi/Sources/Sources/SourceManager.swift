@@ -230,6 +230,63 @@ final class SourceManager {
             ?? catalog.first(where: { $0.repository == backup.repository && $0.sourceID == backup.sourceID })
     }
 
+    // MARK: Source settings
+
+    /// The source's settings and their current values, read fresh so they reflect what was saved last.
+    func settings(for source: InstalledSource) async throws -> SourceSettingsState {
+        let payload = try await perform(source, "metadata", as: SourceSettingsPayload.self, detail: "settings").value
+        return SourceSettingsState(settings: payload.settings, values: payload.values)
+    }
+
+    /// Saves changed setting values. The engine reloads the source afterwards, so cached listings, home pages and
+    /// details from the old settings are dropped too.
+    func saveSettings(_ values: [String: SettingValue], for source: InstalledSource) async throws {
+        guard !values.isEmpty else { return }
+        _ = try await perform(source, "settings", ["values": values.mapValues(\.engineValue)], as: AnyDecodable.self)
+        forgetCaches(for: source.key)
+    }
+
+    private func forgetCaches(for key: String) {
+        metadataCache[key] = nil
+        listingsBySource[key] = nil
+        capabilitiesBySource[key] = nil
+        homeCache[key] = nil
+        detailsCache = detailsCache.filter { !$0.key.hasPrefix(key + "|") }
+    }
+
+    // MARK: Source updates
+
+    /// Installed sources with a newer version in the catalog.
+    var availableUpdates: [AvailableSource] { installed.compactMap { update(for: $0) } }
+
+    /// Installs every available update. Keeps the selected source selected (installing selects what it installs)
+    /// and returns the names that failed.
+    @discardableResult
+    func updateAll() async -> [String] {
+        let previousSelection = selectedSourceKey
+        var failed: [String] = []
+        for update in availableUpdates {
+            do { try await install(update) } catch { failed.append(update.name) }
+        }
+        if let previousSelection, source(previousSelection) != nil, selectedSourceKey != previousSelection {
+            selectedSourceKey = previousSelection
+            persist()
+        }
+        return failed
+    }
+
+    /// With automatic updates on, refreshes the catalog and installs updates at most once a day.
+    func autoUpdateIfDue(now: Date = Date()) async {
+        guard AppSettings.autoUpdateSources, !installed.isEmpty,
+              AutoUpdate.isDue(last: AppSettings.lastSourceAutoUpdate, now: now) else { return }
+        AppSettings.lastSourceAutoUpdate = now
+        await refreshCatalog()
+        let failed = await updateAll()
+        if !failed.isEmpty {
+            SourceLog.logger.notice("Automatic source update failed for \(failed.joined(separator: ", "), privacy: .public)")
+        }
+    }
+
     func remove(_ source: InstalledSource) {
         try? FileManager.default.removeItem(at: directory(for: source))
         installed.removeAll { $0.key == source.key }

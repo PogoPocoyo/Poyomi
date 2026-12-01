@@ -59,6 +59,8 @@ struct PoyomiApp: App {
 
     /// Throttled check when the app comes forward; `checkIfDue` skips it while another run is going.
     private func foregroundCheck() async {
+        // Updated sources first: a fix in a source is what lets its chapter check succeed.
+        await sources.autoUpdateIfDue()
         let found = await checker.checkIfDue()
         await UpdateNotifications.post(found, library: library)
     }

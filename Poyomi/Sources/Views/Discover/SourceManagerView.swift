@@ -16,6 +16,9 @@ struct SourceManagerView: View {
     @State private var errorMessage: String?
     /// A source being removed that has downloaded chapters, waiting for the user to choose what happens to them.
     @State private var sourceToRemove: InstalledSource?
+    /// The installed source whose settings screen is open.
+    @State private var settingsSource: InstalledSource?
+    @State private var updatingAll = false
     @Namespace private var tabs
 
     var body: some View {
@@ -42,6 +45,9 @@ struct SourceManagerView: View {
             .task {
                 if sources.catalog.isEmpty { await sources.refreshCatalog() }
                 if sources.installed.isEmpty == false && section == .browse && sources.catalog.isEmpty { section = .installed }
+            }
+            .navigationDestination(item: $settingsSource) { source in
+                SourceSettingsView(source: source)
             }
             .alert("Source", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -93,6 +99,10 @@ struct SourceManagerView: View {
                     .foregroundStyle(Theme.secondaryText)
                     .listRowBackground(Color.clear)
             }
+            if !sources.availableUpdates.isEmpty {
+                updateAllRow
+                    .listRowBackground(Color.white.opacity(0.04))
+            }
             ForEach(sources.installed) { source in
                 HStack(spacing: 12) {
                     SourceIcon(url: source.iconURL, name: source.name, size: 40)
@@ -106,6 +116,19 @@ struct SourceManagerView: View {
                     } else if sources.selectedSource?.key == source.key {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.sage)
                     }
+                    Button {
+                        Haptics.tap()
+                        settingsSource = source
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    // Borderless, so tapping the gear doesn't also select the row.
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(source.name) settings")
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -117,9 +140,52 @@ struct SourceManagerView: View {
                 .swipeActions {
                     Button(role: .destructive) { requestRemove(source) } label: { Label("Remove", systemImage: "trash") }
                 }
+                .contextMenu {
+                    Button { settingsSource = source } label: { Label("Settings", systemImage: "gearshape") }
+                    Button(role: .destructive) { requestRemove(source) } label: { Label("Remove", systemImage: "trash") }
+                }
             }
         }
         .scrollContentBackground(.hidden)
+    }
+
+    private var updateAllRow: some View {
+        let count = sources.availableUpdates.count
+        return HStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(Theme.amber.opacity(0.14)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(count) \(count == 1 ? "update" : "updates") available").font(Theme.ui(16, .semibold)).foregroundStyle(Theme.paper)
+                Text("Updates often fix sources that stopped working").font(Theme.ui(12)).foregroundStyle(Theme.tertiaryText)
+            }
+            Spacer()
+            Button {
+                Haptics.tap()
+                updatingAll = true
+                Task {
+                    let failed = await sources.updateAll()
+                    updatingAll = false
+                    if failed.isEmpty {
+                        Haptics.success()
+                    } else {
+                        Haptics.warning()
+                        errorMessage = "Couldn't update \(failed.joined(separator: ", "))."
+                    }
+                }
+            } label: {
+                ZStack {
+                    if updatingAll { ProgressView().tint(Theme.ink) } else { Text("Update All").font(Theme.ui(13, .bold)) }
+                }
+                .foregroundStyle(Theme.ink)
+                .frame(width: 92, height: 30)
+                .background(Capsule().fill(Theme.amber))
+            }
+            .buttonStyle(.borderless)
+            .disabled(updatingAll)
+        }
     }
 
     private var removeTitle: String {

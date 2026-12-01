@@ -17,6 +17,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.autoBackupFrequencyKey) private var backupFrequency: AutoBackupFrequency = .off
     @AppStorage(AppSettings.autoBackupKeepKey) private var backupKeep = AutoBackup.defaultKeep
     @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
+    @AppStorage(AppSettings.autoUpdateSourcesKey) private var autoUpdateSources = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.openURL) private var openURL
     /// Global reader defaults; each change is written back straight away.
@@ -431,6 +432,11 @@ struct SettingsView: View {
             divider
             toggleRow("exclamationmark.shield", "Show 18+ sources", subtitle: "Include adult sources when browsing and searching",
                       isOn: Binding(get: { sources.showAdultSources }, set: { sources.setShowAdultSources($0) }))
+            divider
+            toggleRow("arrow.triangle.2.circlepath", "Update sources automatically",
+                      subtitle: sources.availableUpdates.isEmpty ? "Checks once a day when you open Poyomi"
+                                                                 : "\(sources.availableUpdates.count) waiting · checks once a day",
+                      isOn: $autoUpdateSources)
         }
     }
 
