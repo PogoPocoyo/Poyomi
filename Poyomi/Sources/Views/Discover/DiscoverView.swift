@@ -67,6 +67,7 @@ struct DiscoverView: View {
                         .padding(.horizontal, 20)
                 }
             }
+            .reportsScrollFade()
             .padding(.top, 8)
             .padding(.bottom, 130)
         }

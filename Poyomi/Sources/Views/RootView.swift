@@ -46,12 +46,16 @@ struct RootView: View {
     /// A page picked in the search sheet, pushed once the sheet has finished closing.
     @State private var routeAfterSearch: Route?
     @State private var didApplyLaunchOptions = false
+    /// The book the current tab highlights, which colours the background gradient.
+    @State private var highlightedTint: Color?
+    /// How far the current tab has scrolled; the gradient fades to black as it does.
+    @State private var scrollFade = ScrollFade()
     @Namespace private var zoom
 
     var body: some View {
         NavigationStack(path: $path) {
             ZStack(alignment: .bottom) {
-                AmbientBackground(tint: ambientTint)
+                BookGradientBackground(tint: highlightedTint ?? ambientTint, fade: scrollFade)
 
                 ZStack {
                     switch tab {
@@ -70,8 +74,10 @@ struct RootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onPreferenceChange(HighlightedBookTintKey.self) { highlightedTint = $0 }
+                .onPreferenceChange(ScrollFadeOffsetKey.self) { scrollFade.offset = $0 }
 
-                LinearGradient(colors: [Theme.ink.opacity(0), Theme.ink.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 130)
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
@@ -150,9 +156,10 @@ struct RootView: View {
         path.append(route)
     }
 
+    /// The gradient's colour when the tab highlights no book.
     private var ambientTint: Color {
         switch tab {
-        case .library: Theme.amber
+        case .library: library.reading.first?.tint ?? Theme.amber
         case .discover: Theme.ember
         case .desk: library.reading.first?.tint ?? Theme.sage
         case .insights: Theme.mist
