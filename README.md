@@ -9,7 +9,7 @@ A personal library for iPhone and iPad — books, manga, manhwa and manhua in on
 - **Library**: a collapsing parallax title, a 3D "pick up where you left off" cover-flow with reflections, and a glass filter lens (status, comics, favourites, your shelves). Covers flip and deal in whenever you change the filter, sort or layout, and tilt as they scroll. Long-press a cover for quick actions.
 - **Manga, manhwa & manhua via Aidoku sources**: install Aidoku-compatible `.aix` sources from community repositories (or add your own repository URL), browse their listings, search, open series, add them to your library and read. Runs real Aidoku packages in a Rust/Wasm engine (`engine/`).
 - **Source home pages**: sources that provide one (Comix, Weeb Central, MangaDex…) open on their own home page in Discover — featured carousels, latest-chapter lists, rows with "See all", ranked lists, banners and filter shortcuts — with the source's listings as tabs beside it.
-- **Reader**: vertical webtoon scroll, or paged right-to-left / left-to-right with pinch and double-tap zoom. Controls hide automatically, there's a page scrubber and chapter skipping, and pages load in priority order around your position. Finished chapters count as reading sessions, so stats and streaks include comics.
+- **Reader**: vertical webtoon scroll, or paged right-to-left / left-to-right with pinch and double-tap zoom. Controls hide automatically, there's a page scrubber and chapter skipping, and pages load in priority order around your position. Finished chapters count as reading sessions, so stats and streaks include comics. **Sharpen pages** upscales low-resolution scans with an on-device AI model (Real-ESRGAN's anime model on the Neural Engine): the page shows at once and the sharp version fades in a moment later. Turn it on in the reader's settings for a series, or for every series in Settings.
 - **One search for every source**: the tab bar's search button searches all installed sources at once. A title found on several sources is one row; tap it and pick the source to read from.
 - **Book page**: a cover you can tilt in 3D with a sliding glare, a backdrop tinted from the cover's colours, status switcher, progress ring, rating, description, subjects, shelves, notes and quotes, and a reading log.
 - **Reading desk**: a carousel of what you're reading with 3D page-flip scrolling, quick page logging, a 7-day activity chart, your streak and an "Up next" row.
@@ -26,6 +26,7 @@ Poyomi/            iOS app (SwiftUI), generated into an Xcode project by XcodeGe
   Resources/       Asset catalog
   scripts/         Simulator screenshot capture
 engine/            Rust Aidoku source engine (Wasmi + Boa), built as a static library
+tools/upscaler/    Converts Real-ESRGAN's anime weights into the bundled Core ML model
 scripts/           build-engine.sh — Xcode build phase that compiles the engine for the active SDK
 .github/workflows/ ios.yml — builds the unsigned IPA and publishes it as a release
 ```
