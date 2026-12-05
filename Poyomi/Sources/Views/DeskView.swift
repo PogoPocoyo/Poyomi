@@ -42,10 +42,12 @@ struct DeskView: View {
                     upNext
                 }
             }
+            .reportsScrollFade()
             .padding(.top, 8)
             .padding(.bottom, 130)
         }
         .scrollIndicators(.hidden)
+        .highlightsBook(focused)
         .overlay(alignment: .top) { ConfettiBurst(trigger: confettiTrigger).padding(.top, 260) }
         .sheet(item: $logBook) { book in
             LogProgressSheet(bookID: book.id) { finished in

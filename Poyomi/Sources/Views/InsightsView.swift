@@ -47,6 +47,7 @@ struct InsightsView: View {
                 settingsLink
                     .staggered(9)
             }
+            .reportsScrollFade()
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .padding(.bottom, 130)

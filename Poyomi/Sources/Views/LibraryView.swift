@@ -93,11 +93,13 @@ struct LibraryView: View {
                     .padding(.horizontal, 20)
                 }
             }
+            .reportsScrollFade()
             .padding(.top, 8)
             .padding(.bottom, 130)
             .animation(.spring(response: 0.55, dampingFraction: 0.82), value: filter)
         }
         .scrollIndicators(.hidden)
+        .highlightsBook(filter == .all && query.isEmpty ? focusedFlowBook : nil)
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) { ConfettiBurst(trigger: confettiTrigger).padding(.top, 300) }
         .task {
