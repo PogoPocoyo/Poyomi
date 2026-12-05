@@ -1,0 +1,6 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-05 11:25:27.272 Df Poyomi[27836:13dc1] [com.pogopocoyo.poyomi:sources] en.weebcentral home hit a bot check at https://weebcentral.com/
+2026-12-05 11:27:05.904 E  Poyomi[32498:16bdb] [com.pogopocoyo.poyomi:sources] en.comix details x0ynk failed after 790ms: Source returned error -7. CancelledCancelledCancelledError: RequestError(RequestError)
+Error: Utf8Error(Utf8Error { valid_up_to: 6, error_len: Some(1) })
+2026-12-05 11:31:20.504 Df Poyomi[40824:1bdb8] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=one piece page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&text=one%20piece
+2026-12-05 11:33:27.502 Df Poyomi[43558:1d863] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=frieren page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&text=frieren
