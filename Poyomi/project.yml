@@ -35,6 +35,8 @@ targets:
         CURRENT_PROJECT_VERSION: "2"
         ENABLE_PREVIEWS: YES
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+        # The upscaling model is loaded by name (Model/PageUpscaler.swift), so Xcode needn't generate a class for it.
+        COREML_CODEGEN_LANGUAGE: None
         SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/Sources/Bridge/Poyomi-Bridging-Header.h
         LIBRARY_SEARCH_PATHS:
           - $(inherited)

@@ -133,6 +133,7 @@ enum Migration {
         link.readingMode = series.readingMode
         link.fitMode = series.fitMode
         link.cropBorders = series.cropBorders
+        link.upscale = series.upscale
         link.autoDownload = series.autoDownload
 
         let newCount = Set(newList.map(\.key)).subtracting(mapping.values).count

@@ -304,17 +304,26 @@ final class LibraryStore {
         update(bookID) { $0.series?.cropBorders = crop }
     }
 
-    /// Series that remember their own fit or cropping instead of following the global reader defaults.
-    var readerOverrideCount: Int {
-        books.filter { $0.series?.fitMode != nil || $0.series?.cropBorders != nil }.count
+    func setUpscale(_ upscale: Bool?, for bookID: UUID) {
+        update(bookID) { $0.series?.upscale = upscale }
     }
 
-    /// Makes every series follow the global fit and cropping again, with a single save.
+    /// Series that remember their own fit, cropping or sharpening instead of following the global reader defaults.
+    var readerOverrideCount: Int {
+        books.filter { Self.hasReaderOverrides($0.series) }.count
+    }
+
+    private static func hasReaderOverrides(_ series: SeriesLink?) -> Bool {
+        series?.fitMode != nil || series?.cropBorders != nil || series?.upscale != nil
+    }
+
+    /// Makes every series follow the global fit, cropping and sharpening again, with a single save.
     func resetReaderOverrides() {
         var changed = false
-        for index in books.indices where books[index].series?.fitMode != nil || books[index].series?.cropBorders != nil {
+        for index in books.indices where Self.hasReaderOverrides(books[index].series) {
             books[index].series?.fitMode = nil
             books[index].series?.cropBorders = nil
+            books[index].series?.upscale = nil
             changed = true
         }
         if changed { scheduleSave() }

@@ -212,6 +212,7 @@ enum LibraryMerge {
         link.autoDownload = existing.autoDownload ?? incoming.autoDownload
         link.fitMode = existing.fitMode ?? incoming.fitMode
         link.cropBorders = existing.cropBorders ?? incoming.cropBorders
+        link.upscale = existing.upscale ?? incoming.upscale
         return link
     }
 
