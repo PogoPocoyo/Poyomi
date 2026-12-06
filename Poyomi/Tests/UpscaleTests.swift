@@ -14,10 +14,16 @@ final class UpscalePlanTests: XCTestCase {
         XCTAssertEqual(plan, UpscalePlan(outputWidth: 800, outputHeight: 1200))
     }
 
-    func testPagesAlreadyAboutAsSharpAsTheScreenAreLeftAlone() {
+    func testPagesAlreadyAsBigAsTheScreenAreLeftAlone() {
         XCTAssertNil(UpscalePlan.make(sourceWidth: 1200, sourceHeight: 1800, targetWidth: 1179))
-        XCTAssertNil(UpscalePlan.make(sourceWidth: 1000, sourceHeight: 1500, targetWidth: 1179))
+        XCTAssertNil(UpscalePlan.make(sourceWidth: 1150, sourceHeight: 1700, targetWidth: 1179))
         XCTAssertNil(UpscalePlan.make(sourceWidth: 0, sourceHeight: 100, targetWidth: 1179))
+    }
+
+    func testTypicalScansJustUnderTheScreenWidthAreStillSharpened() {
+        // A common source width on a 1179-pixel-wide iPhone: the model's clean-up is worth it even at a small factor.
+        XCTAssertEqual(UpscalePlan.make(sourceWidth: 1000, sourceHeight: 1500, targetWidth: 1179),
+                       UpscalePlan(outputWidth: 1179, outputHeight: 1769))
     }
 
     func testLongStripsGetASmallerFactorWithinTheOutputLimit() throws {
@@ -146,7 +152,8 @@ final class PageUpscalerTests: XCTestCase {
 
     func testSharpPagesAreLeftAlone() async throws {
         let source = try lineArt(width: 1200, height: 1600)
-        let result = await PageUpscaler.shared.upscale(source, toWidth: 1179)
-        XCTAssertNil(result)
+        guard case .alreadySharp = await PageUpscaler.shared.sharpen(source, toWidth: 1179) else {
+            return XCTFail("expected the page to be left alone")
+        }
     }
 }

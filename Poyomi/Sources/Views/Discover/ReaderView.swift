@@ -30,6 +30,26 @@ final class ReaderModel {
 
     func sharpenedImage(_ key: String) -> UIImage? { sharpened.object(forKey: key as NSString) }
 
+    /// What sharpening has done in this chapter, shown under the switch in the reader settings.
+    struct SharpenReport: Equatable {
+        var sharpened = 0
+        var alreadySharp = 0
+        var lowPowerMode = false
+        var problem: String?
+    }
+
+    private(set) var sharpenReport = SharpenReport()
+
+    func record(_ outcome: PageUpscaler.Outcome) {
+        switch outcome {
+        case .sharpened: sharpenReport.sharpened += 1
+        case .alreadySharp: sharpenReport.alreadySharp += 1
+        case .lowPowerMode: sharpenReport.lowPowerMode = true
+        case .failed(let message): sharpenReport.problem = message
+        case .cancelled: break
+        }
+    }
+
     func storeSharpened(_ image: UIImage, for key: String) {
         let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
         sharpened.setObject(image, forKey: key as NSString, cost: cost)
@@ -47,6 +67,7 @@ final class ReaderModel {
         sizes = [:]
         widePages = []
         sharpened.removeAllObjects()
+        sharpenReport = SharpenReport()
         localFiles = [:]
         isLocal = local != nil
         priority = startPage
@@ -723,6 +744,18 @@ struct ReaderView: View {
         }
     }
 
+    /// What sharpening has done in this chapter, so it's clear whether it's working.
+    private var sharpenStatus: String {
+        let report = model.sharpenReport
+        if let problem = report.problem { return "Sharpening isn't working: \(problem)" }
+        if report.lowPowerMode { return "Paused while Low Power Mode is on." }
+        if report.sharpened > 0 {
+            return "\(report.sharpened) \(report.sharpened == 1 ? "page" : "pages") sharpened in this chapter. A ✨ shows on a page while it's being worked on."
+        }
+        if report.alreadySharp > 0 { return "This chapter's pages are already sharper than your screen, so there's nothing to do." }
+        return "Pages are sharpened as they come into view. A ✨ shows on a page while it's being worked on."
+    }
+
     /// Whether sharpening helps depends on the scans too, so a library series remembers it.
     private func setUpscale(_ upscale: Bool) {
         if let bookID {
@@ -761,6 +794,13 @@ struct ReaderView: View {
                             Divider().overlay(Theme.hairline)
                             settingToggle("Sharpen pages", subtitle: "Upscale low-resolution pages with AI, on this device",
                                           symbol: "sparkles", isOn: Binding(get: { settings.upscale }, set: { setUpscale($0) }))
+                            if settings.upscale {
+                                Text(sharpenStatus)
+                                    .font(Theme.ui(12))
+                                    .foregroundStyle(model.sharpenReport.problem == nil ? Theme.tertiaryText : Theme.ember)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.leading, 36)
+                            }
                         }
                     }
                     .card(padding: 16, radius: 22)
@@ -986,6 +1026,8 @@ private struct ReaderPage: View {
     @State private var image: UIImage?
     /// How `image` was made, so toggling cropping or sharpening re-decodes.
     @State private var decoded: PageStyle?
+    /// The model is working on this page.
+    @State private var sharpening = false
     @Environment(\.displayScale) private var displayScale
 
     private struct DecodeRequest: Equatable {
@@ -1032,6 +1074,9 @@ private struct ReaderPage: View {
                 .frame(width: width, height: width * 1.4)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if sharpening { SharpeningBadge() }
+        }
         .task(id: DecodeRequest(state: state, style: style)) { await decode(state) }
     }
 
@@ -1048,15 +1093,15 @@ private struct ReaderPage: View {
     private func decode(_ state: ReaderModel.PageState) async {
         let style = style
         guard state == .loaded, image == nil || decoded != style, let data = model.data[index] else { return }
-        // Sharpening aims at the screen's own pixels; zooming in past that is left to plain scaling.
         let screenWidth = width * displayScale
-        let key = "\(index)|\(Int(screenWidth))|\(style.crop)"
+        let maxWidth = screenWidth * (zoomable ? 2 : 1)
+        // Sharpened for the screen's pixels, with room to zoom in paged mode.
+        let key = "\(index)|\(Int(maxWidth))|\(style.crop)"
         if style.upscale, let cached = model.sharpenedImage(key) {
             decoded = style
             image = cached
             return
         }
-        let maxWidth = screenWidth * (zoomable ? 2 : 1)
         let crop = style.crop
         let plain = await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
@@ -1066,10 +1111,30 @@ private struct ReaderPage: View {
         decoded = style
         withAnimation(.easeOut(duration: 0.25)) { image = plain }
         // The plain page shows straight away; the sharp one fades in over it when the model is done.
-        guard style.upscale, let plain, let sharp = await PageUpscaler.shared.upscale(plain, toWidth: screenWidth),
-              !Task.isCancelled, decoded == style else { return }
+        guard style.upscale, let plain else { return }
+        withAnimation(.easeOut(duration: 0.2)) { sharpening = true }
+        let outcome = await PageUpscaler.shared.sharpen(plain, toWidth: maxWidth)
+        withAnimation(.easeOut(duration: 0.3)) { sharpening = false }
+        model.record(outcome)
+        guard case .sharpened(let sharp) = outcome, !Task.isCancelled, decoded == style else { return }
         model.storeSharpened(sharp, for: key)
         withAnimation(.easeOut(duration: 0.35)) { image = sharp }
+    }
+}
+
+/// A small pulsing mark on a page the model is working on.
+private struct SharpeningBadge: View {
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Theme.amber)
+            .symbolEffect(.pulse)
+            .padding(7)
+            .background(Circle().fill(.black.opacity(0.55)))
+            .padding(10)
+            .transition(.opacity)
+            .allowsHitTesting(false)
+            .accessibilityLabel("Sharpening page")
     }
 }
 
@@ -1096,6 +1161,7 @@ private struct ReaderSpread: View {
     @State private var image: UIImage?
     /// How `image` was drawn, so toggling cropping, sharpening or the reading direction redraws it.
     @State private var drawn: Style?
+    @State private var sharpening = false
     @Environment(\.displayScale) private var displayScale
 
     private struct Style: Equatable {
@@ -1145,6 +1211,9 @@ private struct ReaderSpread: View {
                 .frame(width: width, height: height)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if sharpening { SharpeningBadge() }
+        }
         .task(id: DecodeRequest(states: states, style: style)) { await decode(states) }
     }
 
@@ -1182,12 +1251,16 @@ private struct ReaderSpread: View {
         let composed = await Task.detached(priority: .userInitiated) { halves.flatMap(SpreadLayout.compose) }.value
         drawn = style
         withAnimation(.easeOut(duration: 0.25)) { image = composed }
-        // Each page fills about half the screen, so that's what it is sharpened for.
+        // Each page fills about half the screen; twice that leaves room to zoom in.
         guard style.upscale, let halves else { return }
+        withAnimation(.easeOut(duration: 0.2)) { sharpening = true }
+        defer { withAnimation(.easeOut(duration: 0.3)) { sharpening = false } }
         var sharp: [UIImage] = []
         for half in halves {
             guard !Task.isCancelled else { return }
-            sharp.append(await PageUpscaler.shared.upscale(half, toWidth: maxWidth / 2) ?? half)
+            let outcome = await PageUpscaler.shared.sharpen(half, toWidth: maxWidth)
+            model.record(outcome)
+            if case .sharpened(let image) = outcome { sharp.append(image) } else { sharp.append(half) }
         }
         guard !Task.isCancelled, drawn == style, zip(sharp, halves).contains(where: { $0 !== $1 }) else { return }
         guard let recomposed = await Task.detached(priority: .userInitiated, operation: { SpreadLayout.compose(sharp) }).value,

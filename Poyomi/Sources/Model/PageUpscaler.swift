@@ -12,8 +12,9 @@ struct UpscalePlan: Equatable {
 
     /// The model's own factor; anything less is drawn down from its output.
     static let maxFactor = 4.0
-    /// Below this the page is already about as sharp as the screen can show, so the work isn't worth it.
-    static let minFactor = 1.2
+    /// Below this the page is already at least as big as it will be shown. Just above 1 the model still pays off:
+    /// it is drawn back down from 4×, which cleans up blur and JPEG noise.
+    static let minFactor = 1.05
     /// About 64 MB as a bitmap. Long webtoon strips get a smaller factor rather than a huge image.
     static let maxOutputPixels = 16_000_000
 
@@ -76,82 +77,126 @@ final class PageUpscaler: @unchecked Sendable {
             || Bundle.main.url(forResource: modelName, withExtension: "mlpackage") != nil
     }()
 
+    /// What became of a request, so the reader can say why a page wasn't sharpened.
+    enum Outcome {
+        case sharpened(UIImage)
+        /// The page is already as big as it will be shown.
+        case alreadySharp
+        case lowPowerMode
+        /// The model couldn't load or run; the message says why.
+        case failed(String)
+        case cancelled
+    }
+
     private let queue = DispatchQueue(label: "Poyomi.PageUpscaler", qos: .userInitiated)
     // Everything below is only touched on `queue`.
     private var model: MLModel?
-    private var modelFailed = false
+    private var modelError: String?
     private var input: CVPixelBuffer?
     private lazy var ciContext = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-    /// `image` upscaled to about `targetWidth` pixels wide, or nil when it is already sharp enough, the model can't run,
-    /// Low Power Mode is on, or the task was cancelled.
+    /// `image` upscaled to about `targetWidth` pixels wide.
     func upscale(_ image: UIImage, toWidth targetWidth: CGFloat) async -> UIImage? {
-        guard Self.isAvailable, !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              image.imageOrientation == .up, let source = image.cgImage,
-              let plan = UpscalePlan.make(sourceWidth: source.width, sourceHeight: source.height, targetWidth: Int(targetWidth)) else {
-            return nil
+        if case .sharpened(let sharp) = await sharpen(image, toWidth: targetWidth) { return sharp }
+        return nil
+    }
+
+    /// `image` upscaled to about `targetWidth` pixels wide, or why it wasn't.
+    func sharpen(_ image: UIImage, toWidth targetWidth: CGFloat) async -> Outcome {
+        guard Self.isAvailable else { return .failed("The upscaling model isn't in this build.") }
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return .lowPowerMode }
+        guard image.imageOrientation == .up, let source = image.cgImage else { return .failed("The page image couldn't be read.") }
+        guard let plan = UpscalePlan.make(sourceWidth: source.width, sourceHeight: source.height, targetWidth: Int(targetWidth)) else {
+            return .alreadySharp
         }
         let flag = CancelFlag()
-        let result: CGImage? = await withTaskCancellationHandler {
+        let result: Result<CGImage, RunError> = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 queue.async { continuation.resume(returning: self.run(source, plan: plan, flag: flag)) }
             }
         } onCancel: {
             flag.cancel()
         }
-        guard let result, !Task.isCancelled else { return nil }
-        return UIImage(cgImage: result)
+        guard !Task.isCancelled else { return .cancelled }
+        switch result {
+        case .success(let image): return .sharpened(UIImage(cgImage: image))
+        case .failure(.cancelled): return .cancelled
+        case .failure(.message(let message)): return .failed(message)
+        }
+    }
+
+    private enum RunError: Error {
+        case cancelled
+        case message(String)
     }
 
     // MARK: On the queue
 
-    private func run(_ source: CGImage, plan: UpscalePlan, flag: CancelFlag) -> CGImage? {
-        guard !flag.isCancelled, let model = loadModel(), let input = inputBuffer(),
-              let canvas = CGContext(data: nil, width: plan.outputWidth, height: plan.outputHeight, bitsPerComponent: 8, bytesPerRow: 0,
-                                     space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+    private func run(_ source: CGImage, plan: UpscalePlan, flag: CancelFlag) -> Result<CGImage, RunError> {
+        guard !flag.isCancelled else { return .failure(.cancelled) }
+        let model: MLModel
+        switch loadModel() {
+        case .success(let loaded): model = loaded
+        case .failure(let message): return .failure(message)
+        }
+        guard let input = inputBuffer() else { return .failure(.message("Couldn't make the model's input buffer.")) }
+        guard let canvas = CGContext(data: nil, width: plan.outputWidth, height: plan.outputHeight, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            return .failure(.message("Not enough memory for a \(plan.outputWidth)×\(plan.outputHeight) page."))
+        }
         canvas.interpolationQuality = .high
         let fx = Double(plan.outputWidth) / Double(source.width)
         let fy = Double(plan.outputHeight) / Double(source.height)
         let factor = Self.modelFactor
         let tiles = UpscalePlan.tiles(width: source.width, height: source.height, size: Self.tileSize, overlap: Self.overlap)
         for tile in tiles {
-            if flag.isCancelled { return nil }
-            let drawn = autoreleasepool { () -> Bool in
-                guard fill(input, from: source, x: tile.windowX, y: tile.windowY),
-                      let provider = try? MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: input)]),
-                      let prediction = try? model.prediction(from: provider),
-                      let buffer = prediction.featureValue(for: "upscaled")?.imageBufferValue,
-                      let output = cgImage(from: buffer) else { return false }
+            if flag.isCancelled { return .failure(.cancelled) }
+            let problem = autoreleasepool { () -> String? in
+                guard fill(input, from: source, x: tile.windowX, y: tile.windowY) else { return "Couldn't prepare a tile." }
+                let prediction: MLFeatureProvider
+                do {
+                    let provider = try MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: input)])
+                    prediction = try model.prediction(from: provider)
+                } catch {
+                    return "The model failed: \(error.localizedDescription)"
+                }
+                guard let buffer = prediction.featureValue(for: "upscaled")?.imageBufferValue else { return "The model returned no image." }
+                guard let output = cgImage(from: buffer) else {
+                    return "Couldn't read the model's output (format \(CVPixelBufferGetPixelFormatType(buffer)))."
+                }
                 let region = tile.region
                 // `cropping(to:)` counts from the top left, like the tile maths.
                 let part = CGRect(x: (region.x - tile.windowX) * factor, y: (region.y - tile.windowY) * factor,
                                   width: region.width * factor, height: region.height * factor)
-                guard let piece = output.cropping(to: part) else { return false }
+                guard let piece = output.cropping(to: part) else { return "Couldn't cut the model's output." }
                 // Edges rounded the same way on both sides of a seam, so neighbouring tiles meet exactly.
                 let x0 = (Double(region.x) * fx).rounded(), x1 = (Double(region.maxX) * fx).rounded()
                 let y0 = (Double(region.y) * fy).rounded(), y1 = (Double(region.maxY) * fy).rounded()
                 // Core Graphics counts from the bottom left.
                 canvas.draw(piece, in: CGRect(x: x0, y: Double(plan.outputHeight) - y1, width: x1 - x0, height: y1 - y0))
-                return true
+                return nil
             }
-            if !drawn { return nil }
+            if let problem { return .failure(.message(problem)) }
         }
-        return flag.isCancelled ? nil : canvas.makeImage()
+        if flag.isCancelled { return .failure(.cancelled) }
+        guard let image = canvas.makeImage() else { return .failure(.message("Couldn't finish the page.")) }
+        return .success(image)
     }
 
-    private func loadModel() -> MLModel? {
-        if let model { return model }
-        guard !modelFailed else { return nil }
+    private func loadModel() -> Result<MLModel, RunError> {
+        if let model { return .success(model) }
+        if let modelError { return .failure(.message(modelError)) }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .all
         do {
             let loaded = try MLModel(contentsOf: try compiledModelURL(), configuration: configuration)
             model = loaded
-            return loaded
+            return .success(loaded)
         } catch {
-            modelFailed = true
-            return nil
+            let message = "The model couldn't load: \(error.localizedDescription)"
+            modelError = message
+            return .failure(.message(message))
         }
     }
 
