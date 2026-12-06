@@ -45,6 +45,28 @@ enum ReaderSpreads: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// How the paged reader animates from one page to the next.
+enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
+    case curl, slide, fade
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .curl: "Curl"
+        case .slide: "Slide"
+        case .fade: "Fade"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .curl: "book.pages"
+        case .slide: "rectangle.portrait.and.arrow.right"
+        case .fade: "circle.lefthalf.filled"
+        }
+    }
+}
+
 /// Reader preferences. Global defaults live in `UserDefaults`; a series can override reading mode, fit and border cropping.
 struct ReaderSettings: Equatable {
     var fit: ReaderFit = .width
@@ -62,6 +84,8 @@ struct ReaderSettings: Equatable {
     var deleteAfterReading = false
     /// Two-page spreads in the paged modes.
     var spreads: ReaderSpreads = .landscape
+    /// The page-turn animation in the paged modes. Calm motion always slides.
+    var pageTurn: PageTurnStyle = .curl
 
     static let brightnessRange: ClosedRange<Double> = 0.3...1
     static let autoScrollRange: ClosedRange<Double> = 15...300
@@ -77,6 +101,7 @@ struct ReaderSettings: Equatable {
         static let autoScroll = "reader.autoScrollSpeed"
         static let deleteAfterReading = "downloads.deleteAfterReading"
         static let spreads = "reader.spreads"
+        static let pageTurn = "reader.pageTurn"
     }
 
     /// The global defaults stored in `defaults`; missing values fall back to the built-in ones.
@@ -96,6 +121,7 @@ struct ReaderSettings: Equatable {
         }
         if defaults.object(forKey: Key.deleteAfterReading) != nil { settings.deleteAfterReading = defaults.bool(forKey: Key.deleteAfterReading) }
         if let raw = defaults.string(forKey: Key.spreads), let spreads = ReaderSpreads(rawValue: raw) { settings.spreads = spreads }
+        if let raw = defaults.string(forKey: Key.pageTurn), let turn = PageTurnStyle(rawValue: raw) { settings.pageTurn = turn }
         return settings
     }
 
@@ -111,6 +137,7 @@ struct ReaderSettings: Equatable {
         defaults.set(autoScrollSpeed, forKey: Key.autoScroll)
         defaults.set(deleteAfterReading, forKey: Key.deleteAfterReading)
         defaults.set(spreads.rawValue, forKey: Key.spreads)
+        defaults.set(pageTurn.rawValue, forKey: Key.pageTurn)
     }
 
     /// These settings with a series' overrides applied on top.

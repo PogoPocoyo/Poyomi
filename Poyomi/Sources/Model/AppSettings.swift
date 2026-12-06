@@ -6,6 +6,10 @@ enum AppSettings {
     static let downloadsWifiOnlyKey = "downloads.wifiOnly"
     static let imageCacheLimitKey = "imageCache.limit"
     static let reduceMotionKey = "appearance.reduceMotion"
+    /// Insights gets its own tab (off by default; the Library's profile button always opens it).
+    static let insightsTabKey = "appearance.insightsTab"
+    /// The main tabs' background takes its colour from the highlighted book (on by default).
+    static let coverTintKey = "appearance.coverTint"
     static let libraryGridKey = "libraryGrid"
     static let librarySortKey = "librarySort"
     static let autoBackupFrequencyKey = "backup.frequency"
@@ -124,6 +128,19 @@ enum ImageCacheLimit: Int, CaseIterable, Identifiable {
         case .mb500: "500 MB"
         case .gb1: "1 GB"
         case .gb2: "2 GB"
+        }
+    }
+}
+
+/// The two-way Motion switch in Settings: Full (every effect) or Calm (reduced motion).
+enum MotionLevel: String, CaseIterable, Identifiable {
+    case full, calm
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .full: "Full"
+        case .calm: "Calm"
         }
     }
 }

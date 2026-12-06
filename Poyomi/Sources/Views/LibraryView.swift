@@ -80,6 +80,15 @@ struct LibraryView: View {
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.9)),
                                                     removal: .opacity.combined(with: .scale(scale: 0.9)).combined(with: .offset(y: -30))))
                     }
+                    if query.isEmpty {
+                        deskCard
+                            .padding(.horizontal, 20)
+                    }
+                    Text("Shelf")
+                        .font(Theme.display(26, .heavy))
+                        .foregroundStyle(Theme.paper)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 6)
                     filterLens
                     Group {
                         if filtered.isEmpty {
@@ -202,16 +211,9 @@ struct LibraryView: View {
     // MARK: Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center) {
-                Text(greeting)
-                    .font(Theme.ui(13, .bold))
-                    .textCase(.uppercase)
-                    .tracking(1.6)
-                    .foregroundStyle(Theme.amber)
-                    // Up to four buttons share this row; shrink the greeting rather than wrap it.
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(greeting).eyebrow(Theme.amber)
                 Spacer()
                 // Not a plain magnifying glass: the tab bar's search looks in sources, this one filters your books.
                 CircleIconButton(symbol: searching ? "xmark" : "text.magnifyingglass") {
@@ -226,12 +228,12 @@ struct LibraryView: View {
                 if library.books.contains(where: \.isSeries) || !library.updates.isEmpty {
                     updatesButton
                 }
-                settingsButton
                 optionsMenu
+                ProfileButton()
             }
             // The title shrinks, drifts and blurs away as you scroll.
             Text("Library")
-                .font(Theme.display(42, .bold))
+                .font(Theme.display(46, .heavy))
                 .foregroundStyle(Theme.paper)
                 .visualEffect { content, proxy in
                     let y: CGFloat = proxy.frame(in: .scrollView).minY
@@ -245,18 +247,6 @@ struct LibraryView: View {
                         .opacity(fade)
                         .blur(radius: collapse * 7)
                 }
-            if !library.books.isEmpty {
-                HStack(spacing: 6) {
-                    Text("\(library.books.count) titles").contentTransition(.numericText())
-                    Text("·")
-                    Text("\(library.count(.reading)) in progress").contentTransition(.numericText())
-                    Text("·")
-                    Text("\(library.count(.finished)) read").contentTransition(.numericText())
-                }
-                .font(Theme.ui(14, .medium))
-                .foregroundStyle(Theme.secondaryText)
-                .animation(Theme.spring, value: library.books.count)
-            }
         }
     }
 
@@ -284,19 +274,6 @@ struct LibraryView: View {
         }
         .buttonStyle(PressableStyle(scale: 0.88))
         .accessibilityLabel(unseen > 0 ? "Updates, \(unseen) new" : "Updates")
-    }
-
-    private var settingsButton: some View {
-        NavigationLink(value: Route.settings) {
-            Image(systemName: "gearshape")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.paper)
-                .frame(width: 44, height: 44)
-                .glassBackground(Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressableStyle(scale: 0.88))
-        .accessibilityLabel("Settings")
     }
 
     private var optionsMenu: some View {
@@ -360,72 +337,85 @@ struct LibraryView: View {
     }
 
     private var continueFlow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Pick up where you left off").sectionTitle()
-                .padding(.horizontal, 20)
+        VStack(spacing: 12) {
             GeometryReader { geo in
-                let cardWidth: CGFloat = 132
+                let cardWidth: CGFloat = min(268, geo.size.width - 110)
                 let margin = max(0, (geo.size.width - cardWidth) / 2)
-                ZStack {
-                    if let focused = focusedFlowBook {
-                        Ellipse()
-                            .fill(focused.tint.opacity(0.5))
-                            .frame(width: 300, height: 200)
-                            .blur(radius: 60)
-                            .offset(y: -10)
-                            .animation(.easeInOut(duration: 0.7), value: focused.id)
-                    }
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 4) {
-                            ForEach(continueBooks) { book in
-                                NavigationLink(value: Route.book(book.id)) {
-                                    FlowCard(book: book, width: cardWidth, zoom: zoom)
-                                }
-                                .buttonStyle(PressableStyle(scale: 0.94))
-                                .motionScrollTransition(axis: .horizontal) { content, phase in
-                                    content
-                                        .rotation3DEffect(.degrees(phase.value * -58), axis: (x: 0, y: 1, z: 0),
-                                                          anchor: phase.value < 0 ? .trailing : .leading, perspective: 0.45)
-                                        .scaleEffect(1 - abs(phase.value) * 0.22)
-                                        .offset(x: phase.value * -26, y: abs(phase.value) * 12)
-                                        .opacity(1 - abs(phase.value) * 0.35)
-                                }
-                                .id(book.id)
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 16) {
+                        ForEach(continueBooks) { book in
+                            NavigationLink(value: Route.book(book.id)) {
+                                HeroCard(book: book, width: cardWidth, caption: flowCaption(book), zoom: zoom)
                             }
+                            .buttonStyle(PressableStyle(scale: 0.96))
+                            .contextMenu { contextActions(for: book) }
+                            .motionScrollTransition(axis: .horizontal) { content, phase in
+                                content
+                                    .rotation3DEffect(.degrees(phase.value * -20), axis: (x: 0, y: 1, z: 0),
+                                                      anchor: phase.value < 0 ? .trailing : .leading, perspective: 0.55)
+                                    .scaleEffect(1 - abs(phase.value) * 0.1)
+                                    .opacity(1 - abs(phase.value) * 0.3)
+                            }
+                            .id(book.id)
                         }
-                        .scrollTargetLayout()
                     }
-                    .contentMargins(.horizontal, margin, for: .scrollContent)
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollPosition(id: $flowFocus)
-                    .scrollIndicators(.hidden)
-                    .scrollClipDisabled()
+                    .scrollTargetLayout()
                 }
+                .contentMargins(.horizontal, margin, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $flowFocus)
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
             }
-            .frame(height: 262)
+            .frame(height: min(268, UIScreen.main.bounds.width - 110) * 1.5)
             .onChange(of: flowFocus) { _, _ in Haptics.select() }
 
-            if let focused = focusedFlowBook {
-                VStack(spacing: 6) {
-                    Text(focused.title)
-                        .font(Theme.display(19, .bold))
-                        .foregroundStyle(Theme.paper)
-                        .lineLimit(1)
-                    HStack(spacing: 8) {
-                        ProgressBar(value: focused.progress, tint: focused.tint, height: 4)
-                            .frame(width: 90)
-                        Text(flowCaption(focused))
-                            .font(Theme.ui(12, .semibold))
-                            .foregroundStyle(Theme.secondaryText)
+            if continueBooks.count > 1 {
+                HStack(spacing: 6) {
+                    ForEach(continueBooks) { book in
+                        let focused = book.id == (focusedFlowBook?.id)
+                        Capsule()
+                            .fill(focused ? Theme.paper : Theme.paper.opacity(0.3))
+                            .frame(width: focused ? 20 : 6, height: 6)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .id(focused.id)
-                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
-                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: focused.id)
+                .animation(.spring(response: 0.45, dampingFraction: 0.6), value: focusedFlowBook?.id)
+                .accessibilityHidden(true)
             }
         }
+        .padding(.top, 6)
+    }
+
+    /// Opens the Reading Desk, which used to be its own tab.
+    private var deskCard: some View {
+        let streak = library.currentStreak
+        return NavigationLink(value: Route.desk) {
+            HStack(spacing: 14) {
+                Image(systemName: "book.pages.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Theme.accentGradient))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Reading Desk")
+                        .font(Theme.ui(16, .heavy))
+                        .foregroundStyle(Theme.paper)
+                    Text(streak > 0 ? "\(streak)-day streak · log pages and time sessions" : "Log pages, time sessions, plan what’s next")
+                        .font(Theme.ui(13))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Theme.tertiaryText)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .glassBackground(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
+            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .buttonStyle(PressableStyle(scale: 0.97))
     }
 
     private func flowCaption(_ book: Book) -> String {
@@ -471,6 +461,13 @@ struct LibraryView: View {
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel("New shelf")
                 }
+                .background {
+                    if filterIsShown {
+                        GlassLens(tint: selectedFilterTint)
+                            .matchedGeometryEffect(id: filter, in: lens, isSource: false)
+                            .jelly(trigger: filter)
+                    }
+                }
                 .padding(5)
                 .glassBackground(Capsule())
                 .padding(.horizontal, 20)
@@ -480,6 +477,26 @@ struct LibraryView: View {
             .onChange(of: filter) { _, newValue in
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { proxy.scrollTo(newValue, anchor: .center) }
             }
+        }
+    }
+
+    /// Whether the filter bar has an item for the current filter, for the lens to sit on.
+    private var filterIsShown: Bool {
+        switch filter {
+        case .all: return true
+        case .status(let status): return status != .abandoned || library.count(.abandoned) > 0
+        case .comics: return library.books.contains(where: \.isSeries)
+        case .favorites: return library.books.contains(where: \.isFavorite)
+        case .shelf(let id): return library.shelves.contains { $0.id == id }
+        }
+    }
+
+    private var selectedFilterTint: Color {
+        switch filter {
+        case .all: return Theme.paper
+        case .status(let status): return status.color
+        case .comics, .favorites: return Theme.ember
+        case .shelf(let id): return library.shelves.first { $0.id == id }?.color ?? Theme.paper
         }
     }
 
@@ -511,17 +528,10 @@ struct LibraryView: View {
             .foregroundStyle(selected ? Theme.ink : tint.opacity(0.9))
             .padding(.horizontal, selected ? 16 : 12)
             .frame(height: 40)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(tint.gradient)
-                        .shadow(color: tint.opacity(0.5), radius: 12, y: 4)
-                        .matchedGeometryEffect(id: "lens", in: lens)
-                }
-            }
             .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle(scale: 0.9))
+        .matchedGeometryEffect(id: value, in: lens, isSource: true)
         .id(value)
         .accessibilityLabel("\(title), \(count)")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -663,33 +673,64 @@ struct LiftStyle: ButtonStyle {
     }
 }
 
-/// A cover with a glossy floor reflection, used in the "continue" cover-flow.
-private struct FlowCard: View {
+/// A tall cover card for the Library hero carousel: the cover drifts inside the card as it scrolls (parallax), with
+/// the title, progress and a glass play button over it.
+private struct HeroCard: View {
     let book: Book
     let width: CGFloat
+    let caption: String
     let zoom: Namespace.ID?
 
     var body: some View {
-        VStack(spacing: 3) {
-            CoverView(book: book, cornerRadius: 10)
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        ZStack(alignment: .bottom) {
+            CoverView(book: book, cornerRadius: 0, shadow: false)
                 .frame(width: width)
-                .zoomSource(book.id, in: zoom)
-                .overlay(alignment: .bottom) {
-                    if book.status == .reading {
-                        ProgressBar(value: book.progress, tint: book.tint, height: 3)
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 8)
-                    }
+                .scaleEffect(1.18)
+                .motionScrollTransition(axis: .horizontal) { content, phase in
+                    content.offset(x: phase.value * -46)
                 }
-            CoverView(book: book, cornerRadius: 10, shadow: false)
-                .frame(width: width)
-                .scaleEffect(x: 1, y: -1)
-                .frame(height: 46, alignment: .top)
-                .clipped()
-                .mask(LinearGradient(colors: [.white.opacity(0.4), .clear], startPoint: .top, endPoint: .bottom))
-                .opacity(0.55)
-                .allowsHitTesting(false)
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.4),
+                .init(color: .black.opacity(0.78), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(caption)
+                        .font(Theme.ui(12, .bold))
+                        .opacity(0.8)
+                        .lineLimit(1)
+                    Text(book.title)
+                        .font(Theme.display(20, .heavy))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 8) {
+                        ProgressBar(value: book.progress, tint: .white, height: 4)
+                            .frame(width: 90)
+                        Text("\(Int((book.progress * 100).rounded()))%")
+                            .font(Theme.ui(12, .heavy))
+                            .monospacedDigit()
+                    }
+                    .padding(.top, 7)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 19, weight: .bold))
+                    .frame(width: 52, height: 52)
+                    .glassBackground(Circle())
+            }
+            .foregroundStyle(.white)
+            .padding(18)
         }
+        .frame(width: width, height: width * 1.5)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 1) }
+        .zoomSource(book.id, in: zoom)
+        .shadow(color: book.tint.opacity(0.35), radius: 26, y: 18)
+        .shadow(color: .black.opacity(0.5), radius: 14, y: 10)
+        .contentShape(shape)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(book.title), \(Int((book.progress * 100).rounded())) percent")
     }
 }
 

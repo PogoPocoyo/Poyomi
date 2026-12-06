@@ -20,12 +20,14 @@ enum Theme {
 
     static let accentGradient = LinearGradient(colors: [amber, ember], startPoint: .topLeading, endPoint: .bottomTrailing)
 
+    /// Headlines: heavy, tight grotesque, like a film title card.
     static func display(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+        let heavy: Font.Weight = (weight == .bold || weight == .heavy || weight == .black) ? .heavy : .bold
+        return .system(size: size, weight: heavy, design: .default)
     }
 
     static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .rounded)
+        .system(size: size, weight: weight, design: .default)
     }
 
     static let spring = Animation.spring(response: 0.48, dampingFraction: 0.82)
@@ -60,7 +62,19 @@ struct CardModifier: ViewModifier {
     var padding: CGFloat = 18
     var radius: CGFloat = Theme.Radius.card
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .padding(padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            materialCard(content)
+        }
+    }
+
+    private func materialCard(_ content: Content) -> some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)

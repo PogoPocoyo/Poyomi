@@ -2,7 +2,11 @@ import Charts
 import SwiftUI
 
 struct InsightsView: View {
+    /// Opened from Library's profile button: a Profile header, and a pointer to the tab-bar setting.
+    var asProfile = false
+
     @Environment(LibraryStore.self) private var library
+    @AppStorage(AppSettings.insightsTabKey) private var insightsTab = false
     @Environment(\.zoomNamespace) private var zoom
     @State private var year = Calendar.current.component(.year, from: Date())
     @State private var chartRevealed = false
@@ -19,6 +23,7 @@ struct InsightsView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if asProfile { profileHeader }
                 header
                 goalCard(finishedCount: finished.count)
                     .staggered(0)
@@ -59,6 +64,31 @@ struct InsightsView: View {
     }
 
     // MARK: Header
+
+    private var profileHeader: some View {
+        HStack(spacing: 16) {
+            ProfileAvatar(size: 76)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Profile").eyebrow(Theme.amber)
+                Text(library.books.isEmpty ? "Your reading" : "\(library.books.count) titles · \(library.count(.finished)) read")
+                    .font(Theme.ui(14, .semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                if !insightsTab {
+                    Button {
+                        Haptics.select()
+                        withAnimation(Theme.spring) { insightsTab = true }
+                    } label: {
+                        Label("Add Insights to the tab bar", systemImage: "plus.circle.fill")
+                            .font(Theme.ui(13, .bold))
+                            .foregroundStyle(Theme.amber)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .transition(.opacity)
+                }
+            }
+        }
+        .staggered(0)
+    }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {

@@ -141,6 +141,7 @@ struct ReaderView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var model = ReaderModel()
     @State private var index: Int
     @State private var mode: ReaderMode
@@ -366,6 +367,7 @@ struct ReaderView: View {
                     ForEach(layout.spreads, id: \.self) { spread in
                         spreadPage(spread, size: geo.size)
                             .frame(width: geo.size.width, height: geo.size.height)
+                            .pageTurn(turnStyle)
                             .environment(\.layoutDirection, .leftToRight)
                             .tag(layout.spreadIndex(containing: spread.first ?? 0))
                     }
@@ -373,11 +375,14 @@ struct ReaderView: View {
                     ForEach(0..<pageCount, id: \.self) { i in
                         singlePage(i, size: geo.size)
                             .frame(width: geo.size.width, height: geo.size.height)
+                            .pageTurn(turnStyle)
                             .environment(\.layoutDirection, .leftToRight)
                             .tag(i)
                     }
                 }
                 chapterEnd
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .pageTurn(turnStyle)
                     .environment(\.layoutDirection, .leftToRight)
                     .tag(layout?.spreads.count ?? pageCount)
             }
@@ -389,6 +394,9 @@ struct ReaderView: View {
         }
         .ignoresSafeArea()
     }
+
+    /// The page-turn animation; Calm motion keeps the plain slide.
+    private var turnStyle: PageTurnStyle? { reduceMotion ? nil : settings.pageTurn }
 
     private func singlePage(_ i: Int, size: CGSize) -> some View {
         ReaderPage(model: model, index: i, width: size.width, height: size.height, zoomable: true,
@@ -779,6 +787,15 @@ struct ReaderView: View {
                 }
 
                 if mode != .webtoon {
+                    settingsSection("Page turn") {
+                        ReaderOptionPicker(options: PageTurnStyle.allCases, selection: settings.pageTurn,
+                                           title: { $0.title }, symbol: { $0.symbol }, onSelect: { setGlobal(\.pageTurn, $0) })
+                        if reduceMotion {
+                            Text("Motion is set to Calm, so pages slide.")
+                                .font(Theme.ui(12))
+                                .foregroundStyle(Theme.tertiaryText)
+                        }
+                    }
                     settingsSection("Two-page spreads") {
                         ReaderOptionPicker(options: ReaderSpreads.allCases, selection: settings.spreads,
                                            title: { $0.title }, symbol: { $0.symbol }, onSelect: { setGlobal(\.spreads, $0) })
@@ -934,6 +951,47 @@ struct ReaderOptionPicker<Option: Hashable & Identifiable>: View {
                 .buttonStyle(PressableStyle(scale: 0.94))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
+        }
+    }
+}
+
+// MARK: - Page turns
+
+extension View {
+    /// Animates a paged-reader page as it moves across the screen; nil leaves the plain slide.
+    @ViewBuilder
+    func pageTurn(_ style: PageTurnStyle?) -> some View {
+        if let style {
+            modifier(PageTurnModifier(style: style))
+        } else {
+            self
+        }
+    }
+}
+
+/// Driven by where the page sits: -1 is one screen to the left, 0 centred, 1 one screen to the right.
+/// Curl folds the page around the edge it shares with its neighbour, Slide tilts it a little as it goes,
+/// Fade pins pages in place and dissolves one into the next.
+private struct PageTurnModifier: ViewModifier {
+    let style: PageTurnStyle
+
+    func body(content: Content) -> some View {
+        let style = self.style
+        return content.visualEffect { effect, proxy in
+            let width = max(1, proxy.size.width)
+            let progress = max(-1, min(1, proxy.frame(in: .global).minX / width))
+            let amount = abs(progress)
+            let curl = style == .curl
+            let fade = style == .fade
+            let slide = style == .slide
+            return effect
+                .rotation3DEffect(.degrees(curl ? Double(progress) * -72 : 0), axis: (x: 0, y: 1, z: 0),
+                                  anchor: UnitPoint(x: progress < 0 ? 1 : 0, y: 0.5), perspective: 0.55)
+                .rotationEffect(.degrees(slide ? Double(progress) * 4 : 0))
+                .offset(x: fade ? -progress * width : 0, y: 0)
+                .scaleEffect(fade ? 1 - amount * 0.06 : (slide ? 1 - amount * 0.04 : 1 - amount * 0.12))
+                .opacity(fade ? Double(1 - amount) : (curl ? Double(1 - amount * 0.4) : 1))
+                .blur(radius: fade ? amount * 8 : 0)
         }
     }
 }

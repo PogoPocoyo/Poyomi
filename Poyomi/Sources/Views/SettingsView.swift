@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 /// App-wide preferences, storage, sources and backup.
 /// Every section is a `section` card filled with `row`, `buttonRow` and `toggleRow`, so a new setting is one call.
 struct SettingsView: View {
+    /// Shown as a main tab (over the shared background, with room for the tab bar) rather than pushed.
+    var isTab = false
+
     @Environment(LibraryStore.self) private var library
     @Environment(SourceManager.self) private var sources
     @Environment(DownloadStore.self) private var downloads
@@ -14,6 +17,8 @@ struct SettingsView: View {
     @AppStorage(AppSettings.librarySortKey) private var librarySort: LibrarySort = .recent
     @AppStorage(AppSettings.imageCacheLimitKey) private var cacheLimit: ImageCacheLimit = ImageCacheLimit.default
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
+    @AppStorage(AppSettings.insightsTabKey) private var insightsTab = false
+    @AppStorage(AppSettings.coverTintKey) private var coverTint = true
     @AppStorage(AppSettings.autoBackupFrequencyKey) private var backupFrequency: AutoBackupFrequency = .off
     @AppStorage(AppSettings.autoBackupKeepKey) private var backupKeep = AutoBackup.defaultKeep
     @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
@@ -44,11 +49,11 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 header
-                readingSection
-                    .staggered(0)
-                librarySection
-                    .staggered(1)
                 appearanceSection
+                    .staggered(0)
+                readingSection
+                    .staggered(1)
+                librarySection
                     .staggered(2)
                 updatesSection
                     .staggered(3)
@@ -61,11 +66,13 @@ struct SettingsView: View {
                 aboutSection
                     .staggered(7)
             }
+            .reportsScrollFade()
             .padding(.horizontal, 20)
-            .padding(.bottom, 60)
+            .padding(.top, isTab ? 8 : 0)
+            .padding(.bottom, isTab ? 130 : 60)
         }
         .scrollIndicators(.hidden)
-        .background(AmbientBackground(tint: Theme.mist))
+        .background { if !isTab { AmbientBackground(tint: Theme.mist) } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         // The reader may have changed the defaults since this screen was last shown.
@@ -118,7 +125,7 @@ struct SettingsView: View {
     // MARK: Header
 
     private var header: some View {
-        ScreenHeader(eyebrow: appVersion.map { "Poyomi \($0)" } ?? "Poyomi", title: "Settings")
+        ScreenHeader(eyebrow: appVersion.map { "Poyomi \($0)" } ?? "Poyomi", title: "Settings", size: isTab ? .root : .pushed)
     }
 
     private var appVersion: String? {
@@ -150,6 +157,12 @@ struct SettingsView: View {
                         menuLabel(reader.spreads.title)
                     }
                 }
+                divider
+                VStack(alignment: .leading, spacing: 12) {
+                    SettingsRowLabel(symbol: "book.pages", title: "Page turn", subtitle: "How pages move when reading page by page")
+                    GlassSegmented(options: PageTurnStyle.allCases, selection: readerBinding(\.pageTurn), title: { $0.title })
+                }
+                .padding(.vertical, 8)
                 divider
                 toggleRow("hand.tap", "Tap zones", subtitle: "Tap the edges of the page to move", isOn: readerBinding(\.tapZones))
                 divider
@@ -282,24 +295,32 @@ struct SettingsView: View {
     // MARK: Appearance
 
     private var appearanceSection: some View {
-        section("Appearance", footer: "Reducing motion turns off 3D tilts, dealt-in cards, drifting backgrounds and confetti.") {
-            row("wand.and.stars", "Reduce motion", subtitle: reduceMotionSubtitle) {
-                Menu {
-                    Picker("Reduce motion", selection: $reduceMotion) {
-                        ForEach(ReduceMotionSetting.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                } label: {
-                    menuLabel(reduceMotion.title)
-                }
+        section("Look and motion", footer: "Calm turns off parallax, cover morphs, page curls, 3D tilts and confetti.") {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsRowLabel(symbol: "wand.and.stars", title: "Motion", subtitle: motionSubtitle)
+                GlassSegmented(options: MotionLevel.allCases, selection: motionBinding, title: { $0.title })
             }
+            .padding(.vertical, 8)
+            divider
+            toggleRow("chart.bar.xaxis", "Insights in tab bar", subtitle: "Your profile button in Library always opens it",
+                      isOn: $insightsTab)
+            divider
+            toggleRow("paintpalette", "Tint with cover art", subtitle: "The background takes its colour from the book you’re on",
+                      isOn: $coverTint)
         }
     }
 
-    private var reduceMotionSubtitle: String? {
-        guard reduceMotion == .system else { return nil }
-        return systemReduceMotion ? "On in iOS Settings" : "Off in iOS Settings"
+    /// Full or Calm. Until one is picked, this follows the iOS Reduce Motion switch.
+    private var motionBinding: Binding<MotionLevel> {
+        Binding(get: { reduceMotion.isReduced(system: systemReduceMotion) ? .calm : .full },
+                set: { reduceMotion = $0 == .calm ? .on : .off })
+    }
+
+    private var motionSubtitle: String {
+        if reduceMotion == .system {
+            return systemReduceMotion ? "Calm, following Reduce Motion in iOS" : "Parallax, cover morphs and page curls"
+        }
+        return reduceMotion == .on ? "Simple fades, nothing that moves on its own" : "Parallax, cover morphs and page curls"
     }
 
     // MARK: Updates
