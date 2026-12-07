@@ -15,8 +15,8 @@ struct UpscalePlan: Equatable {
     /// Below this the page is already at least as big as it will be shown. Just above 1 the model still pays off:
     /// it is drawn back down from 4×, which cleans up blur and JPEG noise.
     static let minFactor = 1.05
-    /// About 64 MB as a bitmap. Long webtoon strips get a smaller factor rather than a huge image.
-    static let maxOutputPixels = 16_000_000
+    /// About 32 MB as a bitmap. Long webtoon strips get a smaller factor rather than a huge image.
+    static let maxOutputPixels = 8_000_000
 
     /// The output for a `sourceWidth` × `sourceHeight` page shown `targetWidth` pixels wide, or nil when it shouldn't be upscaled.
     static func make(sourceWidth: Int, sourceHeight: Int, targetWidth: Int) -> UpscalePlan? {
@@ -83,6 +83,8 @@ final class PageUpscaler: @unchecked Sendable {
         /// The page is already as big as it will be shown.
         case alreadySharp
         case lowPowerMode
+        /// The phone is running hot; sharpening waits until it cools down.
+        case tooHot
         /// The model couldn't load or run; the message says why.
         case failed(String)
         case cancelled
@@ -106,6 +108,7 @@ final class PageUpscaler: @unchecked Sendable {
     func sharpen(_ image: UIImage, toWidth targetWidth: CGFloat) async -> Outcome {
         guard Self.isAvailable else { return .failed("The upscaling model isn't in this build.") }
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return .lowPowerMode }
+        guard ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return .tooHot }
         guard image.imageOrientation == .up, let source = image.cgImage else { return .failed("The page image couldn't be read.") }
         guard let plan = UpscalePlan.make(sourceWidth: source.width, sourceHeight: source.height, targetWidth: Int(targetWidth)) else {
             return .alreadySharp
