@@ -657,15 +657,23 @@ private struct HeroCard: View {
     let width: CGFloat
     let caption: String
     let zoom: Namespace.ID?
+    @Environment(\.poyomiReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         ZStack(alignment: .bottom) {
+            // Parallax: the cover is drawn a little larger than the card and drifts against the scroll, but never
+            // further than its extra width, so the card's edges always stay covered.
+            let overflow = width * 0.09 - 1
+            let screenMid = UIScreen.main.bounds.midX
+            let reduced = reduceMotion
             CoverView(book: book, cornerRadius: 0, shadow: false)
                 .frame(width: width)
                 .scaleEffect(1.18)
-                .motionScrollTransition(axis: .horizontal) { content, phase in
-                    content.offset(x: phase.value * -46)
+                .visualEffect { content, proxy in
+                    let distance = proxy.frame(in: .global).midX - screenMid
+                    let shift = reduced ? 0 : max(-overflow, min(overflow, -distance * 0.12))
+                    return content.offset(x: shift, y: 0)
                 }
             LinearGradient(stops: [
                 .init(color: .clear, location: 0.4),
@@ -700,6 +708,7 @@ private struct HeroCard: View {
             .padding(18)
         }
         .frame(width: width, height: width * 1.5)
+        .background(book.tint)
         .clipShape(shape)
         .overlay { shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 1) }
         .zoomSource(book.id, in: zoom)
