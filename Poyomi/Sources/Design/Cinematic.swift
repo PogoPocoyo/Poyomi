@@ -145,6 +145,7 @@ struct CinematicTabBar: View {
     var onSearch: (SearchRequest) -> Void
     @Environment(\.poyomiReduceMotion) private var reduceMotion
     @AppStorage(AppSettings.recentSourceSearchesKey) private var recentsRaw = ""
+    @AppStorage(AppSettings.tabLabelsKey) private var showLabels = true
     @State private var searchTaps = 0
     @Namespace private var lens
 
@@ -183,13 +184,15 @@ struct CinematicTabBar: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: tab.symbol)
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: showLabels ? 19 : 22, weight: .semibold))
                     .symbolEffect(.bounce, value: reduceMotion ? false : selected)
                     .frame(height: 24)
-                Text(tab.title)
-                    .font(Theme.ui(10.5, .heavy))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                if showLabels {
+                    Text(tab.title)
+                        .font(Theme.ui(10.5, .heavy))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
             .foregroundStyle(selected ? accent : Theme.paper.opacity(0.72))
             .frame(maxWidth: .infinity)
@@ -266,42 +269,6 @@ struct ProfileButton: View {
         }
         .buttonStyle(PressableStyle(scale: 0.86))
         .accessibilityLabel("Profile and insights")
-    }
-}
-
-// MARK: - Shapes
-
-/// A rectangle whose bottom edge runs diagonally, from `rightEdge` of the height on the right down to the bottom-left.
-struct DiagonalCut: Shape {
-    var rightEdge: CGFloat = 0.64
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + rect.height * rightEdge))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// Fine diagonal lines laid over artwork, like a screen-print.
-struct ScreenPrintLines: View {
-    var spacing: CGFloat = 16
-
-    var body: some View {
-        Canvas { context, size in
-            var path = Path()
-            var x: CGFloat = -size.height
-            while x < size.width + size.height {
-                path.move(to: CGPoint(x: x, y: size.height))
-                path.addLine(to: CGPoint(x: x + size.height * 0.7, y: 0))
-                x += spacing
-            }
-            context.stroke(path, with: .color(.white.opacity(0.07)), lineWidth: 2)
-        }
-        .allowsHitTesting(false)
     }
 }
 

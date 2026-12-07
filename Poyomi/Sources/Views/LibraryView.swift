@@ -42,6 +42,7 @@ struct LibraryView: View {
 
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
+    @Environment(AppRouter.self) private var router
     @Environment(\.zoomNamespace) private var zoom
     @State private var filter: LibraryFilter = .all
     @AppStorage(AppSettings.librarySortKey) private var sort: LibrarySort = .recent
@@ -79,10 +80,6 @@ struct LibraryView: View {
                         continueFlow
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.9)),
                                                     removal: .opacity.combined(with: .scale(scale: 0.9)).combined(with: .offset(y: -30))))
-                    }
-                    if query.isEmpty {
-                        deskCard
-                            .padding(.horizontal, 20)
                     }
                     Text("Shelf")
                         .font(Theme.display(26, .heavy))
@@ -294,6 +291,9 @@ struct LibraryView: View {
                 }
             }
             Section {
+                Button { router.push(.desk) } label: { Label("Reading Desk", systemImage: "book.pages") }
+            }
+            Section {
                 Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus.rectangle.on.rectangle") }
                 if library.books.isEmpty {
                     Button { library.loadSamples() } label: { Label("Load Sample Library", systemImage: "sparkles") }
@@ -386,38 +386,6 @@ struct LibraryView: View {
         .padding(.top, 6)
     }
 
-    /// Opens the Reading Desk, which used to be its own tab.
-    private var deskCard: some View {
-        let streak = library.currentStreak
-        return NavigationLink(value: Route.desk) {
-            HStack(spacing: 14) {
-                Image(systemName: "book.pages.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Theme.accentGradient))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Reading Desk")
-                        .font(Theme.ui(16, .heavy))
-                        .foregroundStyle(Theme.paper)
-                    Text(streak > 0 ? "\(streak)-day streak · log pages and time sessions" : "Log pages, time sessions, plan what’s next")
-                        .font(Theme.ui(13))
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Theme.tertiaryText)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .glassBackground(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
-            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
-        .buttonStyle(PressableStyle(scale: 0.97))
-    }
-
     private func flowCaption(_ book: Book) -> String {
         if let series = book.series {
             return series.lastChapterTitle ?? "\(series.readChapters.count)/\(series.chapterCount) chapters"
@@ -427,113 +395,121 @@ struct LibraryView: View {
 
     // MARK: Filter lens
 
+    /// Every filter the library can show right now, in menu order.
+    private var allFilters: [LibraryFilter] {
+        var result: [LibraryFilter] = [.all]
+        for status in [ReadingStatus.reading, .wantToRead, .finished, .abandoned] where status != .abandoned || library.count(status) > 0 {
+            result.append(.status(status))
+        }
+        if library.books.contains(where: \.isSeries) { result.append(.comics) }
+        if library.books.contains(where: \.isFavorite) { result.append(.favorites) }
+        result += library.shelves.map { LibraryFilter.shelf($0.id) }
+        return result
+    }
+
+    /// At most three chips: All, Reading, and the picked filter (or Want to Read). The rest live in the More menu.
+    private var chipFilters: [LibraryFilter] {
+        let third: LibraryFilter = (filter == .all || filter == .status(.reading)) ? .status(.wantToRead) : filter
+        return [.all, .status(.reading), third]
+    }
+
+    private func info(_ value: LibraryFilter) -> (title: String, symbol: String, count: Int, tint: Color) {
+        switch value {
+        case .all:
+            return ("All", "square.stack.fill", library.books.count, Theme.paper)
+        case .status(let status):
+            return (status.title, status.symbol, library.count(status), status.color)
+        case .comics:
+            return ("Comics", "square.stack.3d.up.fill", library.books.filter(\.isSeries).count, Theme.ember)
+        case .favorites:
+            return ("Favorites", "heart.fill", library.books.filter(\.isFavorite).count, Theme.ember)
+        case .shelf(let id):
+            let shelf = library.shelves.first { $0.id == id }
+            return (shelf?.name ?? "Shelf", shelf?.symbol ?? "rectangle.stack", shelf.map { library.books(on: $0).count } ?? 0,
+                    shelf?.color ?? Theme.paper)
+        }
+    }
+
     private var filterLens: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    lensItem(.all, title: "All", symbol: "square.stack.fill", count: library.books.count, tint: Theme.paper)
-                    ForEach([ReadingStatus.reading, .wantToRead, .finished, .abandoned]) { status in
-                        let count = library.count(status)
-                        if count > 0 || status != .abandoned {
-                            lensItem(.status(status), title: status.title, symbol: status.symbol, count: count, tint: status.color)
-                        }
-                    }
-                    if library.books.contains(where: \.isSeries) {
-                        lensItem(.comics, title: "Comics", symbol: "square.stack.3d.up.fill",
-                                 count: library.books.filter(\.isSeries).count, tint: Theme.ember)
-                    }
-                    if library.books.contains(where: \.isFavorite) {
-                        lensItem(.favorites, title: "Favorites", symbol: "heart.fill",
-                                 count: library.books.filter(\.isFavorite).count, tint: Theme.ember)
-                    }
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(chipFilters, id: \.self) { value in
+                    lensItem(value)
+                }
+            }
+            .background {
+                GlassLens(tint: info(filter).tint)
+                    .matchedGeometryEffect(id: filter, in: lens, isSource: false)
+                    .jelly(trigger: filter)
+            }
+            .padding(4)
+            .glassBackground(Capsule())
+            moreFiltersMenu
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var moreFiltersMenu: some View {
+        Menu {
+            Picker("Show", selection: Binding(get: { filter }, set: { newValue in
+                Haptics.select()
+                withAnimation(.spring(response: 0.48, dampingFraction: 0.74)) { filter = newValue }
+            })) {
+                ForEach(allFilters, id: \.self) { value in
+                    let item = info(value)
+                    Label("\(item.title) (\(item.count))", systemImage: item.symbol).tag(value)
+                }
+            }
+            if !library.shelves.isEmpty {
+                Menu {
                     ForEach(library.shelves) { shelf in
-                        lensItem(.shelf(shelf.id), title: shelf.name, symbol: shelf.symbol, count: library.books(on: shelf).count, tint: shelf.color)
-                            .contextMenu {
-                                Button(role: .destructive) { shelfToDelete = shelf } label: { Label("Delete Shelf", systemImage: "trash") }
-                            }
+                        Button(role: .destructive) { shelfToDelete = shelf } label: { Label(shelf.name, systemImage: shelf.symbol) }
                     }
-                    Button { showNewShelf = true } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(Theme.secondaryText)
-                            .frame(width: 40, height: 40)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("New shelf")
-                }
-                .background {
-                    if filterIsShown {
-                        GlassLens(tint: selectedFilterTint)
-                            .matchedGeometryEffect(id: filter, in: lens, isSource: false)
-                            .jelly(trigger: filter)
-                    }
-                }
-                .padding(5)
-                .glassBackground(Capsule())
-                .padding(.horizontal, 20)
-                .padding(.vertical, 2)
+                } label: { Label("Delete Shelf", systemImage: "trash") }
             }
-            .scrollIndicators(.hidden)
-            .onChange(of: filter) { _, newValue in
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { proxy.scrollTo(newValue, anchor: .center) }
-            }
+            Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus") }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.paper)
+                .frame(width: 48, height: 48)
+                .glassBackground(Circle(), interactive: true)
+                .contentShape(Circle())
         }
+        .accessibilityLabel("More collections")
     }
 
-    /// Whether the filter bar has an item for the current filter, for the lens to sit on.
-    private var filterIsShown: Bool {
-        switch filter {
-        case .all: return true
-        case .status(let status): return status != .abandoned || library.count(.abandoned) > 0
-        case .comics: return library.books.contains(where: \.isSeries)
-        case .favorites: return library.books.contains(where: \.isFavorite)
-        case .shelf(let id): return library.shelves.contains { $0.id == id }
-        }
-    }
-
-    private var selectedFilterTint: Color {
-        switch filter {
-        case .all: return Theme.paper
-        case .status(let status): return status.color
-        case .comics, .favorites: return Theme.ember
-        case .shelf(let id): return library.shelves.first { $0.id == id }?.color ?? Theme.paper
-        }
-    }
-
-    private func lensItem(_ value: LibraryFilter, title: String, symbol: String, count: Int, tint: Color) -> some View {
+    private func lensItem(_ value: LibraryFilter) -> some View {
         let selected = filter == value
+        let item = info(value)
         return Button {
             guard !selected else { return }
             Haptics.select()
             withAnimation(.spring(response: 0.48, dampingFraction: 0.74)) { filter = value }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .bold))
+            HStack(spacing: 5) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 11, weight: .bold))
                     .symbolEffect(.bounce.up.byLayer, value: selected)
-                if selected {
-                    Text(title)
-                        .font(Theme.ui(14, .bold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.5, anchor: .leading)),
-                                                removal: .opacity.animation(.easeOut(duration: 0.08))))
-                }
-                Text("\(count)")
-                    .font(Theme.ui(12, .bold))
+                Text(item.title)
+                    .font(Theme.ui(13, .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text("\(item.count)")
+                    .font(Theme.ui(11, .bold))
                     .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(count)))
-                    .opacity(selected ? 0.7 : 0.55)
+                    .contentTransition(.numericText(value: Double(item.count)))
+                    .opacity(0.6)
             }
-            .foregroundStyle(selected ? Theme.ink : tint.opacity(0.9))
-            .padding(.horizontal, selected ? 16 : 12)
+            .foregroundStyle(selected ? Theme.ink : item.tint.opacity(0.9))
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
             .frame(height: 40)
             .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle(scale: 0.9))
         .matchedGeometryEffect(id: value, in: lens, isSource: true)
-        .id(value)
-        .accessibilityLabel("\(title), \(count)")
+        .accessibilityLabel("\(item.title), \(item.count)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

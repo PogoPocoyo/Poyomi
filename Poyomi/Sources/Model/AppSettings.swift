@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// App-level preferences that aren't reader defaults. Values live in `UserDefaults`; views bind to the same keys
 /// with `@AppStorage`, models read them through these accessors.
@@ -10,6 +11,10 @@ enum AppSettings {
     static let insightsTabKey = "appearance.insightsTab"
     /// The main tabs' background takes its colour from the highlighted book (on by default).
     static let coverTintKey = "appearance.coverTint"
+    /// Labels under the tab bar icons (on by default).
+    static let tabLabelsKey = "appearance.tabLabels"
+    /// The app's accent colour, an `AccentChoice` raw value.
+    static let accentKey = "appearance.accent"
     static let libraryGridKey = "libraryGrid"
     static let librarySortKey = "librarySort"
     static let autoBackupFrequencyKey = "backup.frequency"
@@ -129,6 +134,31 @@ enum ImageCacheLimit: Int, CaseIterable, Identifiable {
         case .gb1: "1 GB"
         case .gb2: "2 GB"
         }
+    }
+}
+
+/// Accent colours to pick from in Settings → Appearance. Amber is the original.
+enum AccentChoice: String, CaseIterable, Identifiable {
+    case amber, coral, rose, lavender, sky, mint, lime
+
+    var id: String { rawValue }
+
+    var title: String { rawValue.capitalized }
+
+    var color: Color {
+        switch self {
+        case .amber: Color(red: 0.925, green: 0.733, blue: 0.459)
+        case .coral: Color(red: 0.965, green: 0.522, blue: 0.420)
+        case .rose: Color(red: 0.957, green: 0.533, blue: 0.682)
+        case .lavender: Color(red: 0.690, green: 0.600, blue: 0.965)
+        case .sky: Color(red: 0.420, green: 0.714, blue: 0.965)
+        case .mint: Color(red: 0.459, green: 0.859, blue: 0.698)
+        case .lime: Color(red: 0.722, green: 0.871, blue: 0.392)
+        }
+    }
+
+    static var current: AccentChoice {
+        UserDefaults.standard.string(forKey: AppSettings.accentKey).flatMap(AccentChoice.init(rawValue:)) ?? .amber
     }
 }
 

@@ -27,6 +27,8 @@ struct SeriesDetailView: View {
     @State private var launch: ReaderLaunch?
     @State private var websiteURL: URL?
     @State private var backdrop: UIImage?
+    /// A wide banner for the hero, when AniList has one for this title.
+    @State private var banner: UIImage?
     @State private var heroIn = false
     /// The glass Continue bar at the bottom: shown once the hero's play button has scrolled away, then stretched open.
     @State private var barShown = false
@@ -249,40 +251,33 @@ struct SeriesDetailView: View {
             let image = await Task.detached { SourceImageCache.downsample(data, maxWidth: 900) }.value
             withAnimation(.easeOut(duration: 0.6)) { backdrop = image }
         }
+        if banner == nil, let url = await BannerStore.bannerURL(for: current.title),
+           let data = try? await URLSession.shared.data(from: url).0 {
+            let image = await Task.detached { SourceImageCache.downsample(data, maxWidth: 1400) }.value
+            withAnimation(.easeOut(duration: 0.6)) { banner = image }
+        }
     }
 
     // MARK: Hero
 
     private var backdropView: some View {
-        ZStack(alignment: .top) {
-            Theme.ink
-            if let backdrop {
-                Image(uiImage: backdrop)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(height: 560)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .blur(radius: 50)
-                    .opacity(0.6)
-                    .mask(LinearGradient(colors: [.black, .black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom))
-                    .transition(.opacity)
-            }
-            RadialGradient(colors: [tint.opacity(0.35), .clear], center: .top, startRadius: 10, endRadius: 460)
-                .frame(height: 620)
-        }
-        .ignoresSafeArea()
+        Color.black.ignoresSafeArea()
     }
 
-    private static let heroHeight: CGFloat = 430
+    /// Height of the artwork; a wide banner gets a shorter strip than a cover.
+    private var artHeight: CGFloat { banner != nil ? 290 : 370 }
+    /// How far the cover hangs below the artwork.
+    private static let coverOverhang: CGFloat = 64
 
-    /// Full-bleed artwork cut diagonally, with the cover tilted over the cut and a glass play button.
-    /// The art drifts slower than the page (parallax) and stretches when pulled down.
+    /// Full-bleed artwork (a landscape banner when one exists, else the cover) that fades evenly into black along a
+    /// straight edge, with the cover over the fade and a glass play button. The art drifts slower than the page
+    /// (parallax) and stretches when pulled down.
     private var cinematicHero: some View {
         let reduced = reduceMotion
+        let height = artHeight
         return ZStack(alignment: .topLeading) {
             Color.clear
-                .frame(height: Self.heroHeight)
+                .frame(height: height)
                 .frame(maxWidth: .infinity)
                 .overlay {
                     heroArt
@@ -291,33 +286,42 @@ struct SeriesDetailView: View {
                             return content.offset(y: reduced || y > 0 ? 0 : -y * 0.45)
                         }
                 }
-                .clipShape(DiagonalCut())
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.55),
+                        .init(color: .black.opacity(0.35), location: 0.82),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
                 .visualEffect { content, proxy in
                     let y = proxy.frame(in: .scrollView).minY
                     return content.scaleEffect(y > 0 ? 1 + y / 320 : 1, anchor: .bottom)
                 }
 
             heroCover
-                .frame(width: 128)
-                .shadow(color: tint.opacity(0.5), radius: 30, y: 18)
-                .shadow(color: .black.opacity(0.55), radius: 14, y: 10)
-                .rotationEffect(.degrees(heroIn || reduced ? -5 : -14))
-                .scaleEffect(heroIn || reduced ? 1 : 0.8, anchor: .bottomLeading)
-                .padding(.leading, 24)
-                .padding(.top, 206)
+                .frame(width: 120)
+                .shadow(color: .black.opacity(0.6), radius: 18, y: 12)
+                .scaleEffect(heroIn || reduced ? 1 : 0.85, anchor: .bottom)
+                .opacity(heroIn || reduced ? 1 : 0)
+                .padding(.leading, 20)
+                .padding(.top, height + Self.coverOverhang - 180)
                 .visualEffect { content, proxy in
                     let y = proxy.frame(in: .scrollView).minY
-                    return content.offset(y: reduced || y > 0 ? 0 : -y * 0.2)
+                    return content.offset(y: reduced || y > 0 ? 0 : -y * 0.15)
                 }
 
             if let target = continueTarget, source != nil {
                 heroPlayButton(target)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, 24)
-                    .padding(.top, 262)
+                    .padding(.trailing, 20)
+                    .padding(.top, height + Self.coverOverhang - 80)
             }
         }
-        .frame(height: Self.heroHeight)
+        .frame(height: height + Self.coverOverhang, alignment: .top)
+        .padding(.bottom, 20)
+        .animation(.easeInOut(duration: 0.4), value: banner != nil)
         .background {
             GeometryReader { proxy in
                 Color.clear.preference(key: SeriesHeroOffsetKey.self, value: proxy.frame(in: .scrollView).minY)
@@ -328,35 +332,19 @@ struct SeriesDetailView: View {
 
     private var heroArt: some View {
         ZStack {
-            LinearGradient(colors: [BookPalette(tint).light, tint, Color.black], startPoint: .topTrailing, endPoint: .bottomLeading)
-            if let backdrop {
+            LinearGradient(colors: [tint, Color.black], startPoint: .top, endPoint: .bottom)
+            if let art = banner ?? backdrop {
                 Color.clear
                     .overlay {
-                        Image(uiImage: backdrop)
+                        Image(uiImage: art)
                             .resizable()
                             .scaledToFill()
                     }
                     .clipped()
                     .transition(.opacity)
             }
-            ScreenPrintLines()
-            Text(current.title)
-                .font(Theme.display(96, .heavy))
-                .foregroundStyle(.white.opacity(0.16))
-                .lineLimit(2)
-                .minimumScaleFactor(0.4)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 110)
-                .padding(.trailing, -6)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            LinearGradient(stops: [
-                .init(color: .black.opacity(0.5), location: 0),
-                .init(color: .clear, location: 0.3),
-                .init(color: .clear, location: 0.65),
-                .init(color: .black.opacity(0.4), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
+            // Keeps the status bar and toolbar buttons readable over bright art.
+            LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .center)
         }
     }
 

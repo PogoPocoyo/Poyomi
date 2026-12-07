@@ -48,6 +48,7 @@ struct RootView: View {
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
     @AppStorage(AppSettings.insightsTabKey) private var insightsTab = false
     @AppStorage(AppSettings.coverTintKey) private var coverTint = true
+    @AppStorage(AppSettings.accentKey) private var accent: AccentChoice = .amber
     @State private var tab: AppTab = .library
     @State private var path: [Route] = []
     /// The open search sheet (tab bar search, empty-state buttons), nil when closed.
@@ -64,7 +65,12 @@ struct RootView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ZStack(alignment: .bottom) {
-                BookGradientBackground(tint: backgroundTint, fade: scrollFade)
+                // The tinted gradient belongs to the Library home only; every other screen is plain black.
+                Color.black.ignoresSafeArea()
+                if tab == .library {
+                    BookGradientBackground(tint: backgroundTint, fade: scrollFade)
+                        .transition(.opacity)
+                }
 
                 ZStack {
                     switch tab {
@@ -92,7 +98,7 @@ struct RootView: View {
                     .allowsHitTesting(false)
 
                 CinematicTabBar(tabs: AppTab.visible(showingInsights: insightsTab), selection: $tab,
-                                accent: BookPalette(backgroundTint).light, onSearch: { searchRequest = $0 })
+                                accent: accent.color, onSearch: { searchRequest = $0 })
                     .padding(.bottom, 6)
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -129,8 +135,10 @@ struct RootView: View {
                 }
             }
         }
+        // A new accent redraws everything with it (the open tab is kept).
+        .id(accent)
         .environment(\.zoomNamespace, zoom)
-        .tint(Theme.amber)
+        .tint(accent.color)
         // Pushed in onDismiss rather than after a fixed delay: a push while the sheet is still closing can be dropped,
         // and the close takes longer on slow devices.
         .sheet(item: $searchRequest, onDismiss: pushRouteAfterSearch) { request in

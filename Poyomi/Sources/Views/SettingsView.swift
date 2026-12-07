@@ -19,6 +19,8 @@ struct SettingsView: View {
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
     @AppStorage(AppSettings.insightsTabKey) private var insightsTab = false
     @AppStorage(AppSettings.coverTintKey) private var coverTint = true
+    @AppStorage(AppSettings.tabLabelsKey) private var tabLabels = true
+    @AppStorage(AppSettings.accentKey) private var accent: AccentChoice = .amber
     @AppStorage(AppSettings.autoBackupFrequencyKey) private var backupFrequency: AutoBackupFrequency = .off
     @AppStorage(AppSettings.autoBackupKeepKey) private var backupKeep = AutoBackup.defaultKeep
     @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
@@ -46,32 +48,23 @@ struct SettingsView: View {
     private var followedCount: Int { UpdateChecker.dueSeries(library.books).count }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                appearanceSection
-                    .staggered(0)
-                readingSection
-                    .staggered(1)
-                librarySection
-                    .staggered(2)
-                updatesSection
-                    .staggered(3)
-                storageSection
-                    .staggered(4)
-                sourcesSection
-                    .staggered(5)
-                dataSection
-                    .staggered(6)
-                aboutSection
-                    .staggered(7)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24, pinnedViews: [.sectionHeaders]) {
+                    header
+                    Section {
+                        settingsSections
+                    } header: {
+                        jumpBar(proxy)
+                    }
+                }
+                .reportsScrollFade()
+                .padding(.horizontal, 20)
+                .padding(.top, isTab ? 8 : 0)
+                .padding(.bottom, isTab ? 130 : 60)
             }
-            .reportsScrollFade()
-            .padding(.horizontal, 20)
-            .padding(.top, isTab ? 8 : 0)
-            .padding(.bottom, isTab ? 130 : 60)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
         .background { if !isTab { AmbientBackground(tint: Theme.mist) } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -120,6 +113,58 @@ struct SettingsView: View {
             StorageView()
         }
         .sheet(isPresented: $showSourceManager) { SourceManagerView() }
+    }
+
+    /// Every settings card, in order; each has an id (its title) for the jump bar.
+    @ViewBuilder
+    private var settingsSections: some View {
+        appearanceSection
+            .staggered(0)
+        readingSection
+            .staggered(1)
+        librarySection
+            .staggered(2)
+        updatesSection
+            .staggered(3)
+        storageSection
+            .staggered(4)
+        sourcesSection
+            .staggered(5)
+        dataSection
+            .staggered(6)
+        aboutSection
+            .staggered(7)
+    }
+
+    /// Pinned chips that jump to each section, so long settings are quick to get around.
+    private func jumpBar(_ proxy: ScrollViewProxy) -> some View {
+        let targets: [(label: String, symbol: String, section: String)] = [
+            ("Appearance", "paintpalette", "Appearance"), ("Reading", "book", "Reading"), ("Library", "books.vertical", "Library"),
+            ("Updates", "bell", "Updates"), ("Storage", "internaldrive", "Downloads & storage"),
+            ("Sources", "puzzlepiece.extension", "Sources"), ("Backup", "externaldrive", "Data & backup"), ("About", "info.circle", "About"),
+        ]
+        return ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(targets, id: \.section) { target in
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { proxy.scrollTo(target.section, anchor: .top) }
+                    } label: {
+                        Label(target.label, systemImage: target.symbol)
+                            .font(Theme.ui(13, .bold))
+                            .foregroundStyle(Theme.paper)
+                            .padding(.horizontal, 14)
+                            .frame(height: 38)
+                            .glassBackground(Capsule(), interactive: true)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 
     // MARK: Header
@@ -295,7 +340,15 @@ struct SettingsView: View {
     // MARK: Appearance
 
     private var appearanceSection: some View {
-        section("Look and motion", footer: "Calm turns off parallax, cover morphs, page curls, 3D tilts and confetti.") {
+        section("Appearance", footer: "Calm turns off parallax, cover morphs, page curls, 3D tilts and confetti.") {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsRowLabel(symbol: "paintbrush.pointed", title: "Accent colour", subtitle: accent.title)
+                accentPicker
+            }
+            .padding(.vertical, 8)
+            divider
+            toggleRow("character.textbox", "Tab bar labels", subtitle: "Names under the tab icons", isOn: $tabLabels)
+            divider
             VStack(alignment: .leading, spacing: 12) {
                 SettingsRowLabel(symbol: "wand.and.stars", title: "Motion", subtitle: motionSubtitle)
                 GlassSegmented(options: MotionLevel.allCases, selection: motionBinding, title: { $0.title })
@@ -307,6 +360,38 @@ struct SettingsView: View {
             divider
             toggleRow("paintpalette", "Tint with cover art", subtitle: "The background takes its colour from the book you’re on",
                       isOn: $coverTint)
+        }
+    }
+
+    private var accentPicker: some View {
+        HStack(spacing: 0) {
+            ForEach(AccentChoice.allCases) { choice in
+                let selected = choice == accent
+                Button {
+                    guard !selected else { return }
+                    Haptics.select()
+                    accent = choice
+                } label: {
+                    Circle()
+                        .fill(choice.color.gradient)
+                        .frame(width: 30, height: 30)
+                        .overlay {
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .heavy))
+                                    .foregroundStyle(Theme.ink)
+                            }
+                        }
+                        .padding(4)
+                        .overlay { Circle().strokeBorder(selected ? choice.color : .clear, lineWidth: 2) }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.85))
+                .accessibilityLabel(choice.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
     }
 
@@ -665,6 +750,12 @@ struct SettingsView: View {
     /// A titled card. Rows inside are separated with `divider`.
     private func section<Content: View>(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            // Scroll target for the jump bar, reaching above the card so it lands below the pinned chips.
+            Color.clear
+                .frame(height: 70)
+                .id(title)
+                .padding(.top, -70)
+                .frame(height: 0)
             Text(title).sectionTitle()
                 .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 4) {

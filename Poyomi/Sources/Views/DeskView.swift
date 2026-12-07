@@ -97,13 +97,6 @@ struct DeskView: View {
             let cardWidth: CGFloat = min(190, geo.size.width * 0.5)
             let margin = max(0, (geo.size.width - cardWidth) / 2)
             ZStack {
-                if let focused {
-                    Circle()
-                        .fill(focused.tint.opacity(0.45))
-                        .frame(width: cardWidth * 1.4, height: cardWidth * 1.4)
-                        .blur(radius: 70)
-                        .animation(.easeInOut(duration: 0.8), value: focused.id)
-                }
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(reading) { book in
