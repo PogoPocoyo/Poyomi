@@ -31,6 +31,7 @@ enum Route: Hashable {
     case globalSearch(query: String)
     case updates
     case settings
+    case history
 }
 
 struct RootView: View {
@@ -106,6 +107,8 @@ struct RootView: View {
                     UpdatesView()
                 case .settings:
                     SettingsView()
+                case .history:
+                    HistoryView()
                 }
             }
         }

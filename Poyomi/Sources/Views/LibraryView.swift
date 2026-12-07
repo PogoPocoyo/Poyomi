@@ -42,6 +42,7 @@ struct LibraryView: View {
 
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
+    @Environment(AppRouter.self) private var router
     @Environment(\.zoomNamespace) private var zoom
     @State private var filter: LibraryFilter = .all
     @AppStorage(AppSettings.librarySortKey) private var sort: LibrarySort = .recent
@@ -301,6 +302,7 @@ struct LibraryView: View {
 
     private var optionsMenu: some View {
         Menu {
+            Button { router.push(.history) } label: { Label("Reading History", systemImage: "clock.arrow.circlepath") }
             Section("Sort by") {
                 Picker("Sort", selection: Binding(get: { sort }, set: { newValue in withAnimation(Theme.spring) { sort = newValue } })) {
                     ForEach(LibrarySort.allCases) { option in

@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.openURL) private var openURL
+    @Environment(HistoryStore.self) private var history
     /// Global reader defaults; each change is written back straight away.
     @State private var reader = ReaderSettings.load()
     @State private var confirmResetOverrides = false
@@ -49,6 +50,8 @@ struct SettingsView: View {
                 librarySection
                     .staggered(1)
                 appearanceSection
+                    .staggered(2)
+                PrivacySettingsSection()
                     .staggered(2)
                 updatesSection
                     .staggered(3)
@@ -100,6 +103,7 @@ struct SettingsView: View {
         .confirmationDialog("Erase your entire library?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase Everything", role: .destructive) {
                 withAnimation(Theme.spring) { library.eraseEverything() }
+                history.clear()
                 downloads.deleteAll()
             }
         } message: {

@@ -237,8 +237,12 @@ struct ReaderView: View {
     @Environment(SourceManager.self) private var sources
     @Environment(LibraryStore.self) private var library
     @Environment(DownloadStore.self) private var downloads
+    @Environment(HistoryStore.self) private var history
     @Environment(\.dismiss) private var dismiss
     @State private var model = ReaderModel()
+    /// Incognito when the reader opened: nothing is recorded (history, position, finished chapters). Fixed for the
+    /// whole visit, so switching it in Settings meanwhile can't leave half a chapter recorded.
+    private let incognito = AppSettings.incognito
     @State private var index: Int
     @State private var mode: ReaderMode
     /// The reader's position in page units, in every mode. Paged mode derives its selection (a page, or a spread) from it.
@@ -603,6 +607,14 @@ struct ReaderView: View {
                             .contentTransition(.opacity)
                     }
                     Spacer()
+                    if incognito {
+                        Image(systemName: "eyeglasses")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Theme.paper)
+                            .frame(width: 44, height: 44)
+                            .glassBackground(Circle())
+                            .accessibilityLabel("Incognito: this visit isn't recorded")
+                    }
                     CircleIconButton(symbol: "slider.horizontal.3") { showSettings = true }
                         .accessibilityLabel("Reader settings")
                 }
@@ -995,6 +1007,8 @@ struct ReaderView: View {
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
         let local = downloads.localChapter(sourceKey: source.key, mangaKey: manga.key, chapterKey: chapters[newIndex].key)
         model.load(source: source, manga: manga, chapter: chapters[newIndex], sources: sources, startPage: startPage, local: local)
+        guard !incognito else { return }
+        history.record(sourceKey: source.key, manga: manga, chapter: chapters[newIndex], page: startPage, pageCount: nil)
         if let bookID { library.updatePosition(bookID, chapter: chapters[newIndex], page: startPage) }
     }
 
@@ -1004,11 +1018,14 @@ struct ReaderView: View {
         if chromeVisible && newValue > 0 && newValue < pageCount { chromeVisible = false }
         // A spread has both its pages on screen, so progress counts the later one.
         let shown = spreadLayout.map { $0.lastPage(of: $0.spreadIndex(containing: newValue)) } ?? newValue
-        if let bookID { library.updatePosition(bookID, chapter: chapter, page: min(shown, pageCount - 1)) }
+        if !incognito {
+            history.record(sourceKey: source.key, manga: manga, chapter: chapter, page: min(shown, pageCount - 1), pageCount: pageCount)
+            if let bookID { library.updatePosition(bookID, chapter: chapter, page: min(shown, pageCount - 1)) }
+        }
         if shown >= pageCount - 1 && !recorded.contains(chapter.key) {
             recorded.insert(chapter.key)
             if model.isLocal && ReaderSettings.load().deleteAfterReading { finishedDownloads.insert(chapter.key) }
-            if let bookID {
+            if let bookID, !incognito {
                 library.recordChapter(bookID, chapter: chapter, pages: pageCount, duration: Date().timeIntervalSince(chapterOpened))
             }
         }
