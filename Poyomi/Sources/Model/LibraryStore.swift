@@ -27,6 +27,13 @@ final class LibraryStore {
     private(set) var updates: [UpdateEntry] = []
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// The page reached in each series' current chapter, kept aside while reading so a page turn neither redraws
+    /// every view that reads `books` nor re-encodes the library. Applied to `books` by `flushPositions()`, which runs
+    /// before any other change, when the reader closes and when saving; included in every save.
+    @ObservationIgnored private var pendingPages: [UUID: Int] = [:]
+    /// Saves run one after another, so an older snapshot can never land after a newer one.
+    @ObservationIgnored private let saveCounter = SaveCounter()
+    @ObservationIgnored private let saveQueue = DispatchQueue(label: "Poyomi.LibraryStore.save", qos: .utility)
     @ObservationIgnored private let fileURL: URL
 
     init(fileName: String = "library.json") {
@@ -39,7 +46,23 @@ final class LibraryStore {
     // MARK: Persistence
 
     var snapshot: LibrarySnapshot {
-        LibrarySnapshot(books: books, shelves: shelves, yearlyGoal: yearlyGoal, updates: updates)
+        var books = self.books
+        for (id, page) in pendingPages {
+            if let index = books.firstIndex(where: { $0.id == id }) { books[index].series?.lastPage = page }
+        }
+        return LibrarySnapshot(books: books, shelves: shelves, yearlyGoal: yearlyGoal, updates: updates)
+    }
+
+    /// Puts page positions noted while reading into `books`.
+    func flushPositions() {
+        guard !pendingPages.isEmpty else { return }
+        let pending = pendingPages
+        pendingPages = [:]
+        for (id, page) in pending {
+            if let index = books.firstIndex(where: { $0.id == id }), books[index].series?.lastPage != page {
+                books[index].series?.lastPage = page
+            }
+        }
     }
 
     private func load() {
@@ -57,24 +80,33 @@ final class LibraryStore {
         }
     }
 
-    private func scheduleSave() {
+    private func scheduleSave(after delay: Duration = .milliseconds(350)) {
         saveTask?.cancel()
-        let snapshot = self.snapshot
-        let url = fileURL
-        saveTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
-            if let data = try? JSONEncoder.poyomi.encode(snapshot) {
-                try? data.write(to: url, options: .atomic)
-            }
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.write(self.snapshot, wait: false)
         }
     }
 
     func saveNow() {
         saveTask?.cancel()
-        if let data = try? JSONEncoder.poyomi.encode(snapshot) {
-            try? data.write(to: fileURL, options: .atomic)
+        flushPositions()
+        write(snapshot, wait: true)
+    }
+
+    /// Encodes and writes a snapshot on the save queue. Each write is numbered, and one that a newer write has
+    /// overtaken is skipped, so an older snapshot never replaces a newer file.
+    private func write(_ snapshot: LibrarySnapshot, wait: Bool) {
+        let generation = saveCounter.next()
+        let counter = saveCounter
+        let url = fileURL
+        let work = {
+            guard counter.isLatest(generation) else { return }
+            if let data = try? JSONEncoder.poyomi.encode(snapshot) { try? data.write(to: url, options: .atomic) }
         }
+        // Leaving the app: finish the write before returning.
+        if wait { saveQueue.sync(execute: work) } else { saveQueue.async(execute: work) }
     }
 
     // MARK: Lookup
@@ -99,6 +131,7 @@ final class LibraryStore {
     }
 
     func update(_ id: UUID, _ change: (inout Book) -> Void) {
+        flushPositions()
         guard let index = books.firstIndex(where: { $0.id == id }) else { return }
         change(&books[index])
         scheduleSave()
@@ -329,7 +362,15 @@ final class LibraryStore {
     }
 
     func updatePosition(_ bookID: UUID, chapter: SourceChapter, page: Int) {
-        guard let index = books.firstIndex(where: { $0.id == bookID }), books[index].series != nil else { return }
+        guard let index = books.firstIndex(where: { $0.id == bookID }), let series = books[index].series else { return }
+        // A page turn within the chapter already recorded: note it aside and save a little later.
+        if series.lastChapterKey == chapter.key, books[index].status == .reading {
+            if pendingPages[bookID] == nil && series.lastPage == page { return }
+            pendingPages[bookID] = page
+            scheduleSave(after: .seconds(2))
+            return
+        }
+        pendingPages[bookID] = nil
         books[index].series?.lastChapterKey = chapter.key
         books[index].series?.lastChapterTitle = chapter.displayTitle
         books[index].series?.lastPage = page
@@ -536,5 +577,22 @@ extension JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+}
+
+/// Numbers library saves, so the save queue can skip a write that a newer one has overtaken.
+private final class SaveCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = 0
+
+    func next() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        latest += 1
+        return latest
+    }
+
+    func isLatest(_ generation: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return generation == latest
     }
 }

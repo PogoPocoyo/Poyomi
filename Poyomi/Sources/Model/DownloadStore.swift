@@ -257,6 +257,8 @@ final class DownloadStore {
     @ObservationIgnored private var pathWifiLike = false
     @ObservationIgnored private var pathExpensive = false
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
+    /// Downloads on disk have been scanned and the saved queue restored.
+    @ObservationIgnored private var isLoaded = false
 
     private static let concurrentPages = 3
 
@@ -290,9 +292,13 @@ final class DownloadStore {
             let siblings = (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []
             for url in siblings where url.lastPathComponent.hasPrefix(DownloadPaths.deletingPrefix) { try? fm.removeItem(at: url) }
         }
-        manifests = Self.scan(root)
-        for id in manifests.keys { states[id] = .downloaded }
-        restoreQueue()
+        // Reading every manifest can take a while with many chapters downloaded, so it happens off the main thread;
+        // the queue waits for it (it needs to know what's already on disk).
+        let scanRoot = root
+        Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) { Self.scan(scanRoot) }.value
+            self?.finishLoading(found)
+        }
 
         isWaitingForWifi = !Self.canDownload(satisfied: pathSatisfied, wifiLike: pathWifiLike,
                                              expensive: pathExpensive, wifiOnly: wifiOnly)
@@ -315,6 +321,18 @@ final class DownloadStore {
         startIfNeeded()
     }
 
+    /// Publishes the scanned downloads, then restores the saved queue and starts it.
+    private func finishLoading(_ found: [ChapterID: DownloadedChapter]) {
+        // A chapter that finished while scanning keeps its fresh manifest; one queued meanwhile is already on disk.
+        for (id, manifest) in found where manifests[id] == nil && (states[id] == nil || states[id] == .queued) {
+            manifests[id] = manifest
+            states[id] = .downloaded
+        }
+        isLoaded = true
+        restoreQueue()
+        startIfNeeded()
+    }
+
     /// Queues again what was waiting (or in flight: it never finished) when the app last quit. Sources are loaded
     /// synchronously by `SourceManager.init`, so a source missing now is uninstalled and its chapters are dropped.
     private func restoreQueue() {
@@ -322,11 +340,14 @@ final class DownloadStore {
         savedQueue = saved
         let restored = DownloadQueueFile.restorable(saved, installed: Set(sources.installed.map(\.key)),
                                                    downloaded: Set(manifests.keys))
-        for item in restored {
+        // Chapters queued while the scan ran stay queued, after the restored ones.
+        var restoredJobs: [Job] = []
+        for item in restored where states[item.id] == nil {
             guard let source = sources.source(item.sourceKey) else { continue }
             states[item.id] = .queued
-            queue.append(Job(id: item.id, chapter: item.chapter, source: source, manga: item.manga.withoutChapters))
+            restoredJobs.append(Job(id: item.id, chapter: item.chapter, source: source, manga: item.manga.withoutChapters))
         }
+        queue = restoredJobs + queue.filter { manifests[$0.id] == nil }
         persistQueue()
     }
 
@@ -551,6 +572,8 @@ final class DownloadStore {
     /// Saves the chapters still to download, in order, so they resume after a relaunch. The chapter in flight is
     /// included: if the app quits before it finishes, it starts over. Cancelled ones (state cleared) are left out.
     private func persistQueue() {
+        // Until the saved queue is restored, rewriting the file would drop what it holds.
+        guard isLoaded else { return }
         let pending = pendingJobs.filter { states[$0.id]?.isActive == true }.map(\.entry)
         guard pending != savedQueue else { return }
         savedQueue = pending
@@ -613,7 +636,7 @@ final class DownloadStore {
     }
 
     private func startIfNeeded() {
-        guard worker == nil, canRun, !queue.isEmpty else { return }
+        guard isLoaded, worker == nil, canRun, !queue.isEmpty else { return }
         worker = Task { [weak self] in await self?.drain() }
     }
 
@@ -723,6 +746,8 @@ final class DownloadStore {
             let source = job.source
             var bytes: Int64 = 0
             var done = 0
+            // Progress is observed by every chapter list on screen, so it's published a few times a second at most.
+            var lastReport = Date.distantPast
             try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
                 var remaining = imageIndices.makeIterator()
                 for _ in 0..<Self.concurrentPages {
@@ -736,7 +761,10 @@ final class DownloadStore {
                     bytes += size
                     done += 1
                     // A cancelled chapter must not reappear as in progress.
-                    if !Task.isCancelled { states[job.id] = .downloading(Double(done) / Double(total)) }
+                    if !Task.isCancelled, done == total || Date().timeIntervalSince(lastReport) >= 0.25 {
+                        lastReport = Date()
+                        states[job.id] = .downloading(Double(done) / Double(total))
+                    }
                     if let next = remaining.next() {
                         let page = pages[next]
                         group.addTask { try await self.savePage(page, index: next, source: source, to: temp) }

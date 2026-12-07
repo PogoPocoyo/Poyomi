@@ -13,6 +13,8 @@ enum CoverStore {
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 200
+        // Decoded covers are up to about 5 MB each; the cost is their bitmap size.
+        cache.totalCostLimit = 80 * 1024 * 1024
         return cache
     }()
 
@@ -32,15 +34,34 @@ enum CoverStore {
         } catch {
             return nil
         }
-        cache.setObject(resized, forKey: name as NSString)
+        remember(resized, named: name)
         return Saved(file: name, tint: resized.vividAverageColor)
     }
 
     static func image(named name: String) -> UIImage? {
-        if let cached = cache.object(forKey: name as NSString) { return cached }
+        if let cached = cachedImage(named: name) { return cached }
         guard let image = UIImage(contentsOfFile: directory.appendingPathComponent(name).path) else { return nil }
-        cache.setObject(image, forKey: name as NSString)
+        remember(image, named: name)
         return image
+    }
+
+    /// The cover if it's already in memory; never touches the disk.
+    static func cachedImage(named name: String) -> UIImage? { cache.object(forKey: name as NSString) }
+
+    /// Reads and decodes a cover off the main thread, so scrolling a library doesn't wait on the disk.
+    static func loadImage(named name: String) async -> UIImage? {
+        if let cached = cachedImage(named: name) { return cached }
+        return await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let file = UIImage(contentsOfFile: directory.appendingPathComponent(name).path) else { return nil }
+            let image = file.preparingForDisplay() ?? file
+            remember(image, named: name)
+            return image
+        }.value
+    }
+
+    private static func remember(_ image: UIImage, named name: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: name as NSString, cost: cost)
     }
 
     static func data(named name: String) -> Data? {

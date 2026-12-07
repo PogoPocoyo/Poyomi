@@ -31,21 +31,14 @@ struct BookGradientBackground: View {
             let h = geo.size.height
             ZStack(alignment: .top) {
                 Color.black
+                // Soft blobs drawn as radial gradients rather than blurred shapes: a blur filter is redone on every
+                // frame of the drift, while a gradient layer is drawn once and only moved.
                 ZStack {
-                    Circle()
-                        .fill(palette.base)
-                        .frame(width: w * 1.1)
-                        .blur(radius: 90)
+                    blob(palette.base, width: w * 1.1, height: w * 1.1, softness: 90)
                         .offset(x: driftA ? w * 0.24 : -w * 0.3, y: driftA ? -h * 0.12 : -h * 0.2)
-                    Circle()
-                        .fill(palette.deep)
-                        .frame(width: w * 1.0)
-                        .blur(radius: 100)
+                    blob(palette.deep, width: w * 1.0, height: w * 1.0, softness: 100)
                         .offset(x: driftB ? -w * 0.32 : w * 0.3, y: driftB ? -h * 0.18 : -h * 0.08)
-                    Ellipse()
-                        .fill(palette.light)
-                        .frame(width: w * 0.9, height: w * 0.62)
-                        .blur(radius: 80)
+                    blob(palette.light, width: w * 0.9, height: w * 0.62, softness: 80)
                         .offset(x: driftA ? -w * 0.12 : w * 0.16, y: driftB ? h * 0.02 : -h * 0.06)
                 }
                 .frame(width: w, height: h * 0.72)
@@ -69,6 +62,19 @@ struct BookGradientBackground: View {
         .accessibilityHidden(true)
         .onAppear { setDrifting(!reduceMotion) }
         .onChange(of: reduceMotion) { _, reduced in setDrifting(!reduced) }
+    }
+
+    /// A shape of `width` × `height` with edges blurred over about `softness` points, as one gradient.
+    private func blob(_ color: Color, width: CGFloat, height: CGFloat, softness: CGFloat) -> some View {
+        let size = max(width, height) + softness * 2
+        return EllipticalGradient(stops: [
+            .init(color: color, location: 0),
+            .init(color: color, location: max(0, (max(width, height) / 2 - softness) / (size / 2))),
+            .init(color: color.opacity(0.5), location: (max(width, height) / 2) / (size / 2)),
+            .init(color: color.opacity(0), location: 1),
+        ], center: .center)
+        .frame(width: width + softness * 2, height: height + softness * 2)
+        .allowsHitTesting(false)
     }
 
     /// The drift is decorative; it stays put when motion is reduced.

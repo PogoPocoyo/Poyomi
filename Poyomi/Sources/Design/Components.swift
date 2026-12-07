@@ -57,13 +57,22 @@ struct CoverView: View {
     let book: Book
     var cornerRadius: CGFloat = 8
     var shadow = true
+    /// Loaded from disk off the main thread when it isn't already in memory.
+    @State private var loaded: (file: String, image: UIImage)?
+
+    /// The cover for the book's current file: from memory straight away, or once loaded.
+    private var image: UIImage? {
+        guard let file = book.coverFile else { return nil }
+        if let loaded, loaded.file == file { return loaded.image }
+        return CoverStore.cachedImage(named: file)
+    }
 
     var body: some View {
         Rectangle()
             .fill(Color.clear)
             .aspectRatio(2 / 3, contentMode: .fit)
             .overlay {
-                if let file = book.coverFile, let image = CoverStore.image(named: file) {
+                if let image {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
                     GeneratedCover(title: book.title, author: book.authorLine, hue: book.coverHue)
@@ -76,6 +85,12 @@ struct CoverView: View {
                     .strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(shadow ? 0.5 : 0), radius: 14, x: 0, y: 10)
+            .task(id: book.coverFile) {
+                // Held in state too, so the cover stays if the shared cache lets it go.
+                guard let file = book.coverFile, let image = await CoverStore.loadImage(named: file),
+                      !Task.isCancelled else { return }
+                if loaded?.image !== image { loaded = (file, image) }
+            }
     }
 }
 

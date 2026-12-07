@@ -28,6 +28,8 @@ final class SourceManager {
     @ObservationIgnored private var homeCache: [String: HomeLayout] = [:]
     @ObservationIgnored private var metadataCache: [String: SourceMetadata] = [:]
     @ObservationIgnored private var detailsCache: [String: SourceManga] = [:]
+    /// Metadata requests in flight, so a screen full of covers asking at once shares one engine call.
+    @ObservationIgnored private var metadataLoads: [String: Task<SourceMetadata, Error>] = [:]
     @ObservationIgnored private let stateURL: URL
     let sourcesDirectory: URL
 
@@ -272,7 +274,21 @@ final class SourceManager {
 
     func metadata(for source: InstalledSource) async throws -> SourceMetadata {
         if let cached = metadataCache[source.key] { return cached }
-        let metadata = try await perform(source, "metadata", as: SourceMetadata.self).value
+        let load: Task<SourceMetadata, Error>
+        if let running = metadataLoads[source.key] {
+            load = running
+        } else {
+            load = Task { try await self.perform(source, "metadata", as: SourceMetadata.self).value }
+            metadataLoads[source.key] = load
+        }
+        let metadata: SourceMetadata
+        do {
+            metadata = try await load.value
+        } catch {
+            if metadataLoads[source.key] == load { metadataLoads[source.key] = nil }
+            throw error
+        }
+        if metadataLoads[source.key] == load { metadataLoads[source.key] = nil }
         metadataCache[source.key] = metadata
         listingsBySource[source.key] = metadata.listings ?? []
         capabilitiesBySource[source.key] = metadata.capabilities ?? SourceCapabilities()
@@ -371,7 +387,10 @@ final class SourceManager {
         let cacheKey = [source.key, page.url ?? "", page.zip ?? "", page.path ?? "", page.imageId.map { String($0) } ?? "",
                         (page.context ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&"), kind]
             .joined(separator: "|")
-        if let cached = SourceImageCache.data(for: cacheKey) { return cached }
+        // Disk work and decoding stay off the main thread, which this manager runs on.
+        if let cached = await Task.detached(priority: .userInitiated, operation: { SourceImageCache.data(for: cacheKey) }).value {
+            return cached
+        }
 
         let capabilities = (try? await metadata(for: source))?.capabilities ?? SourceCapabilities()
         let processes = kind == "page" ? capabilities.processesPages : capabilities.processesCovers
@@ -389,13 +408,21 @@ final class SourceManager {
             if let zip = page.zip { fields["zip"] = zip }
             if let path = page.path { fields["path"] = path }
             let reply = try await perform(source, "image", fields, as: EngineImage.self, detail: kind)
-            guard reply.value.mime.hasPrefix("image/"), let decoded = Data(base64Encoded: reply.value.data) else {
+            let encoded = reply.value.data
+            var decodedData: Data?
+            if reply.value.mime.hasPrefix("image/") {
+                decodedData = await Task.detached(priority: .userInitiated, operation: { Data(base64Encoded: encoded) }).value
+            }
+            guard let decoded = decodedData else {
                 if let challenge = reply.challenge { throw SourceError.challenge(challenge) }
                 throw SourceError.engine("The site returned something other than an image.")
             }
             data = decoded
         }
-        if cache { SourceImageCache.store(data, for: cacheKey) }
+        if cache {
+            let bytes = data
+            Task.detached(priority: .utility) { SourceImageCache.store(bytes, for: cacheKey) }
+        }
         return data
     }
 
@@ -408,7 +435,9 @@ final class SourceManager {
         let (data, response) = try await SourceEngine.shared.host.session.data(for: request)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
-        if (200..<300).contains(status), UIImage(data: data) != nil { return data }
+        if (200..<300).contains(status), await Task.detached(priority: .userInitiated, operation: { Self.isImage(data) }).value {
+            return data
+        }
         let finalURL = http?.url ?? request.url
         if ChallengeDetector.isChallenge(status: status, headers: http?.allHeaderFields ?? [:], body: data), let finalURL {
             SourceLog.logger.notice("\(source.sourceID, privacy: .public) image hit a bot check at \(finalURL.absoluteString, privacy: .public)")
@@ -416,6 +445,12 @@ final class SourceManager {
         }
         SourceLog.logger.error("\(source.sourceID, privacy: .public) image \(spec.url, privacy: .public) returned HTTP \(status) (\(data.count) bytes, not an image)")
         throw SourceError.engine("The image couldn't be loaded (HTTP \(status)).")
+    }
+
+    /// Whether the bytes are an image, read from the header without decoding it.
+    nonisolated static func isImage(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0 && CGImageSourceGetType(source) != nil
     }
 
     /// Cover art for a series on an installed source, cached on disk.

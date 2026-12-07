@@ -41,8 +41,11 @@ struct SeriesDetailView: View {
     private var source: InstalledSource? { sources.source(sourceKey) }
     private var current: SourceManga { manga ?? initialManga }
     private var book: Book? { library.book(forSeries: sourceKey, mangaKey: initialManga.key) }
-    private var chapters: [SourceChapter] { (current.chapters ?? []).readingOrder }
-    private var readKeys: Set<String> { Set(book?.series?.readChapters ?? []) }
+    /// Reading order and the read set, worked out once per change instead of on every access: the page redraws
+    /// on each download progress tick, and long series have thousands of chapters.
+    @State private var memo = SeriesMemo()
+    private var chapters: [SourceChapter] { memo.readingOrder(current.chapters ?? []) }
+    private var readKeys: Set<String> { memo.readSet(book?.series?.readChapters ?? []) }
     private var tint: Color { book?.tint ?? Theme.ember }
 
     /// The chapter list saved with the library entry, else the downloaded chapters, for browsing without the source.
@@ -292,6 +295,8 @@ struct SeriesDetailView: View {
     // MARK: Actions
 
     private var continueTarget: (index: Int, page: Int, label: String)? {
+        let chapters = chapters
+        let readKeys = readKeys
         guard !chapters.isEmpty else { return nil }
         if let series = book?.series, let last = series.lastChapterKey, let index = chapters.firstIndex(where: { $0.key == last }) {
             if readKeys.contains(last), index + 1 < chapters.count {
@@ -467,12 +472,15 @@ struct SeriesDetailView: View {
                 Text("No chapters available.").font(Theme.ui(14)).foregroundStyle(Theme.secondaryText)
             } else {
                 if let errorMessage { savedChaptersNotice(errorMessage) }
+                let chapters = chapters
+                let readKeys = readKeys
+                let series = book?.series
                 let ordered = Array(chapters.enumerated())
                 let display = newestFirst ? Array(ordered.reversed()) : ordered
                 LazyVStack(spacing: 8) {
                     ForEach(display, id: \.element.id) { index, chapter in
                         ChapterRow(chapter: chapter, read: readKeys.contains(chapter.key),
-                                   current: book?.series?.lastChapterKey == chapter.key, tint: tint,
+                                   current: series?.lastChapterKey == chapter.key, tint: tint,
                                    download: downloadState(chapter), isNew: isNew(chapter))
                             .onTapGesture {
                                 // The reader needs the installed source, even for downloaded chapters.
@@ -660,5 +668,31 @@ struct ChapterRow: View {
                 .foregroundStyle(Theme.ember)
                 .accessibilityLabel("Download failed")
         }
+    }
+}
+
+/// Caches what the series page derives from its chapter list and read chapters. The inputs are compared first,
+/// which is quick for an unchanged array (same storage), so the sort and the set are only rebuilt after a change.
+@MainActor
+private final class SeriesMemo {
+    private var chapterInput: [SourceChapter]?
+    private var ordered: [SourceChapter] = []
+    private var readInput: [String]?
+    private var readKeys: Set<String> = []
+
+    func readingOrder(_ chapters: [SourceChapter]) -> [SourceChapter] {
+        if chapterInput != chapters {
+            chapterInput = chapters
+            ordered = chapters.readingOrder
+        }
+        return ordered
+    }
+
+    func readSet(_ read: [String]) -> Set<String> {
+        if readInput != read {
+            readInput = read
+            readKeys = Set(read)
+        }
+        return readKeys
     }
 }
