@@ -21,20 +21,45 @@ final class ReaderModel {
     @ObservationIgnored private(set) var sizes: [Int: CGSize] = [:]
     /// Pages wider than tall. Observed, so spreads re-pair when one turns up; it only changes when a wide page loads.
     private(set) var widePages: Set<Int> = []
+    /// What sharpening has done in this chapter, shown under the switch in the reader settings.
+    struct SharpenReport: Equatable {
+        var sharpened = 0
+        var alreadySharp = 0
+        var lowPowerMode = false
+        var tooHot = false
+        var problem: String?
+    }
+
+    private(set) var sharpenReport = SharpenReport()
+
+    func record(_ outcome: PageUpscaler.Outcome) {
+        switch outcome {
+        case .sharpened: sharpenReport.sharpened += 1
+        case .alreadySharp: sharpenReport.alreadySharp += 1
+        case .lowPowerMode: sharpenReport.lowPowerMode = true
+        case .tooHot: sharpenReport.tooHot = true
+        case .failed(let message): sharpenReport.problem = message
+        case .cancelled: break
+        }
+    }
 
     /// Decoded page and spread images within the keep window, by the key their view decodes with. The views hold
     /// their image in `@State`, which a lazy stack keeps for views scrolled out of sight; they let go of it when they
     /// disappear and show this copy when they come back, so only the pages near the reader stay decoded.
-    @ObservationIgnored private var decoded: [String: (pages: [Int], image: UIImage)] = [:]
+    /// A sharpened image replaces the plain one under the same key, so sharpening never holds a page twice.
+    @ObservationIgnored private var decoded: [String: (pages: [Int], image: UIImage, sharp: Bool)] = [:]
 
     func isWide(_ index: Int) -> Bool { widePages.contains(index) }
 
     func decodedImage(_ key: String) -> UIImage? { decoded[key]?.image }
 
-    func storeDecoded(_ image: UIImage, key: String, pages: [Int]) {
+    /// Whether the image stored under `key` has been sharpened.
+    func isSharpened(_ key: String) -> Bool { decoded[key]?.sharp ?? false }
+
+    func storeDecoded(_ image: UIImage, key: String, pages: [Int], sharp: Bool = false) {
         // Only pages still held: one dropped while decoding would otherwise stay decoded.
         guard pages.allSatisfy({ data[$0] != nil }) else { return }
-        decoded[key] = (pages, image)
+        decoded[key] = (pages, image, sharp)
     }
 
     func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int,
@@ -47,6 +72,7 @@ final class ReaderModel {
         decoded = [:]
         sizes = [:]
         widePages = []
+        sharpenReport = SharpenReport()
         localFiles = [:]
         isLocal = local != nil
         priority = startPage
@@ -379,7 +405,7 @@ struct ReaderView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(0..<pageCount, id: \.self) { i in
                             ReaderPage(model: model, index: i, width: geo.size.width, height: geo.size.height, zoomable: false,
-                                       fit: settings.fit, cropBorders: settings.cropBorders,
+                                       fit: settings.fit, cropBorders: settings.cropBorders, upscale: settings.upscale,
                                        onRetry: { model.retry(i, source: source, sources: sources) })
                                 .id(i)
                         }
@@ -467,7 +493,7 @@ struct ReaderView: View {
 
     private func singlePage(_ i: Int, size: CGSize) -> some View {
         ReaderPage(model: model, index: i, width: size.width, height: size.height, zoomable: true,
-                   fit: settings.fit, cropBorders: settings.cropBorders,
+                   fit: settings.fit, cropBorders: settings.cropBorders, upscale: settings.upscale,
                    onRetry: { model.retry(i, source: source, sources: sources) },
                    onTap: { fraction in pagedTap(fraction) })
     }
@@ -476,7 +502,7 @@ struct ReaderView: View {
     private func spreadPage(_ spread: [Int], size: CGSize) -> some View {
         if spread.count == 2 {
             ReaderSpread(model: model, pages: spread, rightToLeft: mode == .rightToLeft, width: size.width, height: size.height,
-                         cropBorders: settings.cropBorders,
+                         cropBorders: settings.cropBorders, upscale: settings.upscale,
                          onRetry: { model.retry($0, source: source, sources: sources) },
                          onTap: { fraction in pagedTap(fraction) })
         } else {
@@ -792,6 +818,29 @@ struct ReaderView: View {
         }
     }
 
+    /// What sharpening has done in this chapter, so it's clear whether it's working.
+    private var sharpenStatus: String {
+        let report = model.sharpenReport
+        if let problem = report.problem { return "Sharpening isn't working: \(problem)" }
+        if report.lowPowerMode { return "Paused while Low Power Mode is on." }
+        if report.tooHot { return "Paused while your phone is hot. It picks up again once it cools down." }
+        if report.sharpened > 0 {
+            return "\(report.sharpened) \(report.sharpened == 1 ? "page" : "pages") sharpened in this chapter. A ✨ shows on a page while it's being worked on."
+        }
+        if report.alreadySharp > 0 { return "This chapter's pages are already sharper than your screen, so there's nothing to do." }
+        return "Pages are sharpened as they come into view. A ✨ shows on a page while it's being worked on."
+    }
+
+    /// Whether sharpening helps depends on the scans too, so a library series remembers it.
+    private func setUpscale(_ upscale: Bool) {
+        if let bookID {
+            settings.upscale = upscale
+            library.setUpscale(upscale, for: bookID)
+        } else {
+            setGlobal(\.upscale, upscale)
+        }
+    }
+
     private var settingsSheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -816,10 +865,22 @@ struct ReaderView: View {
                     VStack(spacing: 14) {
                         settingToggle("Crop borders", subtitle: "Trim plain white or black margins", symbol: "crop",
                                       isOn: Binding(get: { settings.cropBorders }, set: { setCropBorders($0) }))
+                        if PageUpscaler.isAvailable {
+                            Divider().overlay(Theme.hairline)
+                            settingToggle("Sharpen pages", subtitle: "Upscale low-resolution pages with AI, on this device",
+                                          symbol: "sparkles", isOn: Binding(get: { settings.upscale }, set: { setUpscale($0) }))
+                            if settings.upscale {
+                                Text(sharpenStatus)
+                                    .font(Theme.ui(12))
+                                    .foregroundStyle(model.sharpenReport.problem == nil ? Theme.tertiaryText : Theme.ember)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.leading, 36)
+                            }
+                        }
                     }
                     .card(padding: 16, radius: 22)
                     if bookID != nil {
-                        Text("Fit and cropping are saved for this series.")
+                        Text("Fit, cropping and sharpening are saved for this series.")
                             .font(Theme.ui(12))
                             .foregroundStyle(Theme.tertiaryText)
                     }
@@ -1036,18 +1097,22 @@ private struct ReaderPage: View {
     let zoomable: Bool
     let fit: ReaderFit
     let cropBorders: Bool
+    /// Sharpen the page with the upscaling model once the plain decode is showing.
+    let upscale: Bool
     var onRetry: () -> Void
     /// Paged taps, with the horizontal position as a fraction of the width from the left edge.
     var onTap: (CGFloat) -> Void = { _ in }
 
     @State private var image: UIImage?
-    /// Whether `image` was decoded with borders cropped, so toggling the setting re-decodes.
-    @State private var decodedCropped = false
+    /// How `image` was made, so toggling cropping or sharpening re-decodes.
+    @State private var decoded: PageStyle?
+    /// The model is working on this page.
+    @State private var sharpening = false
     @Environment(\.displayScale) private var displayScale
 
     private struct DecodeRequest: Equatable {
         var state: ReaderModel.PageState
-        var crop: Bool
+        var style: PageStyle
     }
 
     var body: some View {
@@ -1089,10 +1154,16 @@ private struct ReaderPage: View {
                 .frame(width: width, height: placeholderHeight)
             }
         }
-        .task(id: DecodeRequest(state: state, crop: cropBorders)) { await decode(state) }
+        .overlay(alignment: .topTrailing) {
+            if sharpening { SharpeningBadge() }
+        }
+        .task(id: DecodeRequest(state: state, style: style)) { await decode(state) }
         // Out of sight, the model's copy stands in (while the page is near the reader) instead of view state that a
         // lazy stack would keep for the rest of the chapter.
-        .onDisappear { image = nil }
+        .onDisappear {
+            image = nil
+            decoded = nil
+        }
     }
 
     private var maxDecodeWidth: CGFloat { width * displayScale * (zoomable ? 2 : 1) }
@@ -1107,6 +1178,8 @@ private struct ReaderPage: View {
         return width * 1.4
     }
 
+    private var style: PageStyle { PageStyle(crop: cropBorders, upscale: upscale && PageUpscaler.isAvailable) }
+
     /// Vertical mode: pages fill the width; with fit-height, tall pages shrink until they fit on screen.
     private func verticalSize(for size: CGSize) -> CGSize {
         guard size.width > 0, size.height > 0 else { return CGSize(width: width, height: width) }
@@ -1117,24 +1190,67 @@ private struct ReaderPage: View {
 
     private func decode(_ state: ReaderModel.PageState) async {
         // Let go of the decoded page once the model has dropped it for being far from the reader.
-        if state == .waiting, image != nil { image = nil }
-        guard state == .loaded, image == nil || decodedCropped != cropBorders, let data = model.data[index] else { return }
-        let key = decodeKey
-        if let cached = model.decodedImage(key) {
-            decodedCropped = cropBorders
-            image = cached
-            return
+        if state == .waiting, image != nil {
+            image = nil
+            decoded = nil
         }
-        let maxWidth = maxDecodeWidth
-        let crop = cropBorders
-        let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
-            return crop ? PageCrop.cropped(image) : image
-        }.value
-        decodedCropped = crop
-        if let decoded { model.storeDecoded(decoded, key: key, pages: [index]) }
-        withAnimation(.easeOut(duration: 0.25)) { image = decoded }
+        let style = style
+        guard state == .loaded, image == nil || decoded != style, let data = model.data[index] else { return }
+        let key = decodeKey
+        // A plain copy still shows while sharpening runs; a sharpened one is only used while sharpening is on.
+        let cached = model.decodedImage(key).flatMap { style.upscale || !model.isSharpened(key) ? $0 : nil }
+        let plain: UIImage?
+        if let cached {
+            decoded = style
+            image = cached
+            guard style.upscale, !model.isSharpened(key) else { return }
+            plain = cached
+        } else {
+            let maxWidth = maxDecodeWidth
+            let crop = style.crop
+            let fresh = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
+                return crop ? PageCrop.cropped(image) : image
+            }.value
+            guard !Task.isCancelled else { return }
+            decoded = style
+            if let fresh { model.storeDecoded(fresh, key: key, pages: [index]) }
+            withAnimation(.easeOut(duration: 0.25)) { image = fresh }
+            plain = fresh
+        }
+        // The plain page shows straight away; the sharp one fades in over it when the model is done. It's made for
+        // the screen's own pixels: zooming in past that is left to plain scaling, which keeps memory down.
+        guard style.upscale, let plain else { return }
+        withAnimation(.easeOut(duration: 0.2)) { sharpening = true }
+        let outcome = await PageUpscaler.shared.sharpen(plain, toWidth: width * displayScale)
+        withAnimation(.easeOut(duration: 0.3)) { sharpening = false }
+        model.record(outcome)
+        guard case .sharpened(let sharp) = outcome, !Task.isCancelled, decoded == style else { return }
+        model.storeDecoded(sharp, key: key, pages: [index], sharp: true)
+        withAnimation(.easeOut(duration: 0.35)) { image = sharp }
     }
+}
+
+/// A small pulsing mark on a page the model is working on.
+private struct SharpeningBadge: View {
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Theme.amber)
+            .symbolEffect(.pulse)
+            .padding(7)
+            .background(Circle().fill(.black.opacity(0.55)))
+            .padding(10)
+            .transition(.opacity)
+            .allowsHitTesting(false)
+            .accessibilityLabel("Sharpening page")
+    }
+}
+
+/// How a page image was made: decoded images are redone when either changes.
+private struct PageStyle: Equatable {
+    var crop: Bool
+    var upscale: Bool
 }
 
 /// Two facing pages drawn as one image, so the pair fits the screen and zooms and pans as a whole.
@@ -1146,19 +1262,24 @@ private struct ReaderSpread: View {
     let width: CGFloat
     let height: CGFloat
     let cropBorders: Bool
+    let upscale: Bool
     var onRetry: (Int) -> Void
     /// Taps, with the horizontal position as a fraction of the width from the left edge.
     var onTap: (CGFloat) -> Void
 
     @State private var image: UIImage?
-    /// How `image` was drawn, so toggling cropping or the reading direction redraws it.
+    /// How `image` was drawn, so toggling cropping, sharpening or the reading direction redraws it.
     @State private var drawn: Style?
+    @State private var sharpening = false
     @Environment(\.displayScale) private var displayScale
 
     private struct Style: Equatable {
         var crop: Bool
+        var upscale: Bool
         var rightToLeft: Bool
     }
+
+    private var style: Style { Style(crop: cropBorders, upscale: upscale && PageUpscaler.isAvailable, rightToLeft: rightToLeft) }
 
     private struct DecodeRequest: Equatable {
         var states: [ReaderModel.PageState]
@@ -1199,7 +1320,10 @@ private struct ReaderSpread: View {
                 .frame(width: width, height: height)
             }
         }
-        .task(id: DecodeRequest(states: states, style: Style(crop: cropBorders, rightToLeft: rightToLeft))) { await decode(states) }
+        .overlay(alignment: .topTrailing) {
+            if sharpening { SharpeningBadge() }
+        }
+        .task(id: DecodeRequest(states: states, style: style)) { await decode(states) }
         // As for single pages: the model's copy stands in while out of sight.
         .onDisappear {
             image = nil
@@ -1225,13 +1349,14 @@ private struct ReaderSpread: View {
             image = nil
             drawn = nil
         }
-        let style = Style(crop: cropBorders, rightToLeft: rightToLeft)
+        let style = style
         guard states.allSatisfy({ $0 == .loaded }), image == nil || drawn != style else { return }
         let key = decodeKey
-        if let cached = model.decodedImage(key) {
+        if let cached = model.decodedImage(key), style.upscale || !model.isSharpened(key) {
             drawn = style
             image = cached
-            return
+            // A plain spread is redrawn below so its halves can be sharpened.
+            if !style.upscale || model.isSharpened(key) { return }
         }
         let ordered = style.rightToLeft ? Array(pages.reversed()) : pages
         let datas = ordered.compactMap { model.data[$0] }
@@ -1239,17 +1364,38 @@ private struct ReaderSpread: View {
         // Each page gets at most half the width; decoding at the full width leaves room to zoom in.
         let maxWidth = width * displayScale
         let crop = style.crop
-        let composed = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        let halves = await Task.detached(priority: .userInitiated) { () -> [UIImage]? in
             var halves: [UIImage] = []
             for data in datas {
                 guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
                 halves.append(crop ? PageCrop.cropped(image) : image)
             }
-            return SpreadLayout.compose(halves)
+            return halves
         }.value
-        drawn = style
-        if let composed { model.storeDecoded(composed, key: key, pages: pages) }
-        withAnimation(.easeOut(duration: 0.25)) { image = composed }
+        guard !Task.isCancelled else { return }
+        if image == nil || drawn != style {
+            let composed = await Task.detached(priority: .userInitiated) { halves.flatMap(SpreadLayout.compose) }.value
+            guard !Task.isCancelled else { return }
+            drawn = style
+            if let composed { model.storeDecoded(composed, key: key, pages: pages) }
+            withAnimation(.easeOut(duration: 0.25)) { image = composed }
+        }
+        // Each page fills about half the screen, so that's what it's sharpened for.
+        guard style.upscale, let halves else { return }
+        withAnimation(.easeOut(duration: 0.2)) { sharpening = true }
+        defer { withAnimation(.easeOut(duration: 0.3)) { sharpening = false } }
+        var sharp: [UIImage] = []
+        for half in halves {
+            guard !Task.isCancelled else { return }
+            let outcome = await PageUpscaler.shared.sharpen(half, toWidth: maxWidth / 2)
+            model.record(outcome)
+            if case .sharpened(let image) = outcome { sharp.append(image) } else { sharp.append(half) }
+        }
+        guard !Task.isCancelled, drawn == style, zip(sharp, halves).contains(where: { $0 !== $1 }) else { return }
+        guard let recomposed = await Task.detached(priority: .userInitiated, operation: { SpreadLayout.compose(sharp) }).value,
+              !Task.isCancelled, drawn == style else { return }
+        model.storeDecoded(recomposed, key: key, pages: pages, sharp: true)
+        withAnimation(.easeOut(duration: 0.35)) { image = recomposed }
     }
 }
 
@@ -1305,7 +1451,13 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
     func display(_ image: UIImage) {
         guard imageView.image !== image else { return }
+        let old = imageView.image?.size
         imageView.image = image
+        // The same page swapped for its sharpened version keeps the reader's zoom; anything else starts afresh.
+        if let old, old.width > 0, image.size.width > 0,
+           abs(old.height / old.width - image.size.height / image.size.width) < 0.01 {
+            return
+        }
         resetZoom()
     }
 
