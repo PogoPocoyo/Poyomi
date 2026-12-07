@@ -342,6 +342,8 @@ struct ReaderView: View {
         .onDisappear {
             model.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
+            // Page positions are noted aside while reading; the library shows them from here on.
+            library.flushPositions()
             purgeFinishedDownloads(keeping: nil)
             // A reading session is what fills the image cache.
             SourceImageCache.scheduleTrim()
@@ -998,6 +1000,8 @@ struct ReaderView: View {
     private func openChapter(_ newIndex: Int, startPage: Int) {
         guard chapters.indices.contains(newIndex) else { return }
         purgeFinishedDownloads(keeping: chapters[newIndex].key)
+        // Long sessions fill the image cache; keep it near its limit between chapters, not only when the reader closes.
+        if newIndex != index { SourceImageCache.scheduleTrim() }
         index = newIndex
         page = startPage
         webtoonPosition = nil
