@@ -361,7 +361,7 @@ final class DownloadStore {
     }
 
     /// Reads every `<source>/<series>/<chapter>/manifest.json`. Only manifests are opened, not page files.
-    private static func scan(_ root: URL) -> [ChapterID: DownloadedChapter] {
+    nonisolated private static func scan(_ root: URL) -> [ChapterID: DownloadedChapter] {
         let fm = FileManager.default
         func folders(_ url: URL) -> [URL] {
             (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
