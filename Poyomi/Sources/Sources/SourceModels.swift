@@ -372,6 +372,8 @@ struct SeriesLink: Codable, Hashable {
     var autoDownload: Bool?
     var fitMode: ReaderFit?
     var cropBorders: Bool?
+    /// Sharpen pages with the upscaling model; nil follows the global reader setting.
+    var upscale: Bool?
 
     var mode: ReaderMode { readingMode ?? manga.suggestedMode }
 
