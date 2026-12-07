@@ -22,7 +22,20 @@ final class ReaderModel {
     /// Pages wider than tall. Observed, so spreads re-pair when one turns up; it only changes when a wide page loads.
     private(set) var widePages: Set<Int> = []
 
+    /// Decoded page and spread images within the keep window, by the key their view decodes with. The views hold
+    /// their image in `@State`, which a lazy stack keeps for views scrolled out of sight; they let go of it when they
+    /// disappear and show this copy when they come back, so only the pages near the reader stay decoded.
+    @ObservationIgnored private var decoded: [String: (pages: [Int], image: UIImage)] = [:]
+
     func isWide(_ index: Int) -> Bool { widePages.contains(index) }
+
+    func decodedImage(_ key: String) -> UIImage? { decoded[key]?.image }
+
+    func storeDecoded(_ image: UIImage, key: String, pages: [Int]) {
+        // Only pages still held: one dropped while decoding would otherwise stay decoded.
+        guard pages.allSatisfy({ data[$0] != nil }) else { return }
+        decoded[key] = (pages, image)
+    }
 
     func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int,
               local: LocalChapter? = nil) {
@@ -31,6 +44,7 @@ final class ReaderModel {
         pages = []
         states = []
         data = [:]
+        decoded = [:]
         sizes = [:]
         widePages = []
         localFiles = [:]
@@ -63,13 +77,33 @@ final class ReaderModel {
         }
     }
 
-    /// Hint from the UI about where the reader is, so nearby pages load first.
-    func focus(_ index: Int) { priority = index }
+    /// Hint from the UI about where the reader is, so nearby pages load first and far ones are let go.
+    func focus(_ index: Int) {
+        priority = index
+        evictFarPages()
+    }
+
+    /// Drops the image bytes of pages far from the reader, so long chapters don't fill memory. Their views drop
+    /// the decoded image too (state goes back to waiting). They load again from the image cache or the download
+    /// if the reader comes back. Pixel sizes are kept, so placeholders keep the page's height.
+    private func evictFarPages() {
+        let evicted = ReaderWindow.evictable(loaded: Array(data.keys), around: priority)
+        guard !evicted.isEmpty else { return }
+        for index in evicted {
+            data[index] = nil
+            if states.indices.contains(index), states[index] == .loaded { states[index] = .waiting }
+        }
+        let dropped = Set(evicted)
+        decoded = decoded.filter { $0.value.pages.allSatisfy { !dropped.contains($0) } }
+    }
+
+    /// The page's pixel size once it has loaded at least once in this chapter.
+    func pixelSize(_ index: Int) -> CGSize? { sizes[index] }
 
     func retry(_ index: Int, source: InstalledSource, sources: SourceManager) {
         guard states.indices.contains(index) else { return }
-        states[index] = .loading
-        Task { await fetch(index, source: source, sources: sources) }
+        // Back in the queue: the chapter's workers pick it up, and stop with the chapter.
+        states[index] = .waiting
     }
 
     func cancel() { task?.cancel() }
@@ -84,21 +118,21 @@ final class ReaderModel {
         }
     }
 
+    /// Loads pages near the reader. With nothing near to load it waits rather than exiting: moving on brings new
+    /// pages into the window, evicted pages are wanted again when the reader comes back, and retries re-queue.
     private func worker(source: InstalledSource, sources: SourceManager) async {
-        while !Task.isCancelled, let next = nextPending() {
-            states[next] = .loading
-            await fetch(next, source: source, sources: sources)
+        while !Task.isCancelled {
+            if let next = nextPending() {
+                states[next] = .loading
+                await fetch(next, source: source, sources: sources)
+            } else {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
         }
     }
 
     private func nextPending() -> Int? {
-        let pending = states.indices.filter { states[$0] == .waiting }
-        let anchor = priority
-        return pending.min { lhs, rhs in
-            let l = lhs >= anchor ? lhs - anchor : (anchor - lhs) * 4
-            let r = rhs >= anchor ? rhs - anchor : (anchor - rhs) * 4
-            return l < r
-        }
+        ReaderWindow.next(waiting: states.indices.filter { states[$0] == .waiting }, around: priority)
     }
 
     private func fetch(_ index: Int, source: InstalledSource, sources: SourceManager) async {
@@ -118,6 +152,11 @@ final class ReaderModel {
                 bytes = try await sources.imageData(source, page: page)
             }
             guard !Task.isCancelled, states.indices.contains(index) else { return }
+            // The reader moved far away while this page loaded: don't hold it.
+            guard ReaderWindow.keeps(index, around: priority) else {
+                states[index] = .waiting
+                return
+            }
             data[index] = bytes
             if let size = SpreadLayout.pixelSize(of: bytes) {
                 sizes[index] = size
@@ -128,6 +167,38 @@ final class ReaderModel {
             guard !Task.isCancelled, states.indices.contains(index) else { return }
             states[index] = .failed(error.localizedDescription)
         }
+    }
+}
+
+/// Which pages the reader loads and keeps in memory around its position. Pure, so it can be unit tested.
+enum ReaderWindow {
+    /// Pages ahead of / behind the reader that are loaded.
+    static let loadAhead = 8
+    static let loadBehind = 3
+    /// Loaded pages are kept a little further out, so small scrolls back and forth don't reload them.
+    static let keepAhead = 12
+    static let keepBehind = 6
+
+    static func keeps(_ index: Int, around anchor: Int) -> Bool {
+        index >= anchor - keepBehind && index <= anchor + keepAhead
+    }
+
+    static func loads(_ index: Int, around anchor: Int) -> Bool {
+        index >= anchor - loadBehind && index <= anchor + loadAhead
+    }
+
+    /// The waiting page to load next: inside the load window, nearest first, pages ahead preferred.
+    static func next(waiting: [Int], around anchor: Int) -> Int? {
+        waiting.filter { loads($0, around: anchor) }.min { lhs, rhs in
+            let l = lhs >= anchor ? lhs - anchor : (anchor - lhs) * 4
+            let r = rhs >= anchor ? rhs - anchor : (anchor - rhs) * 4
+            return l == r ? lhs < rhs : l < r
+        }
+    }
+
+    /// Loaded pages outside the keep window, in page order.
+    static func evictable(loaded: [Int], around anchor: Int) -> [Int] {
+        loaded.filter { !keeps($0, around: anchor) }.sorted()
     }
 }
 
@@ -1030,7 +1101,7 @@ private struct ReaderPage: View {
                         .foregroundStyle(Theme.paper)
                         .padding(24)
                 }
-            } else if let image {
+            } else if let image = image ?? model.decodedImage(decodeKey) {
                 if zoomable {
                     ZoomableImage(image: image, fit: fit, onTap: onTap)
                 } else {
@@ -1056,10 +1127,25 @@ private struct ReaderPage: View {
                         Text("\(index + 1)").font(Theme.ui(12, .bold)).foregroundStyle(Theme.tertiaryText)
                     }
                 }
-                .frame(width: width, height: width * 1.4)
+                .frame(width: width, height: placeholderHeight)
             }
         }
         .task(id: DecodeRequest(state: state, crop: cropBorders)) { await decode(state) }
+        // Out of sight, the model's copy stands in (while the page is near the reader) instead of view state that a
+        // lazy stack would keep for the rest of the chapter.
+        .onDisappear { image = nil }
+    }
+
+    private var maxDecodeWidth: CGFloat { width * displayScale * (zoomable ? 2 : 1) }
+
+    /// Identifies this page's decoded image in the model's cache.
+    private var decodeKey: String { "\(index)|\(Int(maxDecodeWidth))|\(cropBorders)" }
+
+    /// A page that loaded before (and was let go to save memory) keeps its height, so the vertical reader
+    /// doesn't jump when scrolling back over it.
+    private var placeholderHeight: CGFloat {
+        if !zoomable, let size = model.pixelSize(index) { return verticalSize(for: size).height }
+        return width * 1.4
     }
 
     /// Vertical mode: pages fill the width; with fit-height, tall pages shrink until they fit on screen.
@@ -1071,14 +1157,23 @@ private struct ReaderPage: View {
     }
 
     private func decode(_ state: ReaderModel.PageState) async {
+        // Let go of the decoded page once the model has dropped it for being far from the reader.
+        if state == .waiting, image != nil { image = nil }
         guard state == .loaded, image == nil || decodedCropped != cropBorders, let data = model.data[index] else { return }
-        let maxWidth = width * displayScale * (zoomable ? 2 : 1)
+        let key = decodeKey
+        if let cached = model.decodedImage(key) {
+            decodedCropped = cropBorders
+            image = cached
+            return
+        }
+        let maxWidth = maxDecodeWidth
         let crop = cropBorders
         let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
             guard let image = SourceImageCache.downsample(data, maxWidth: maxWidth) else { return nil }
             return crop ? PageCrop.cropped(image) : image
         }.value
         decodedCropped = crop
+        if let decoded { model.storeDecoded(decoded, key: key, pages: [index]) }
         withAnimation(.easeOut(duration: 0.25)) { image = decoded }
     }
 }
@@ -1115,7 +1210,7 @@ private struct ReaderSpread: View {
         let states = pages.map { model.states.indices.contains($0) ? model.states[$0] : ReaderModel.PageState.waiting }
         let failures = failedMessages(states)
         Group {
-            if let image {
+            if let image = image ?? model.decodedImage(decodeKey) {
                 // Fit height: the whole spread on screen, like an open book.
                 ZoomableImage(image: image, fit: .height, onTap: onTap)
             } else if let message = failures.first {
@@ -1146,6 +1241,16 @@ private struct ReaderSpread: View {
             }
         }
         .task(id: DecodeRequest(states: states, style: Style(crop: cropBorders, rightToLeft: rightToLeft))) { await decode(states) }
+        // As for single pages: the model's copy stands in while out of sight.
+        .onDisappear {
+            image = nil
+            drawn = nil
+        }
+    }
+
+    /// Identifies this spread's drawn image in the model's cache.
+    private var decodeKey: String {
+        "spread|\(pages.map(String.init).joined(separator: ","))|\(Int(width * displayScale))|\(cropBorders)|\(rightToLeft)"
     }
 
     private func failedMessages(_ states: [ReaderModel.PageState]) -> [String] {
@@ -1156,8 +1261,19 @@ private struct ReaderSpread: View {
     }
 
     private func decode(_ states: [ReaderModel.PageState]) async {
+        // Let go of the drawn spread once the model has dropped one of its pages for being far from the reader.
+        if states.contains(.waiting), image != nil {
+            image = nil
+            drawn = nil
+        }
         let style = Style(crop: cropBorders, rightToLeft: rightToLeft)
         guard states.allSatisfy({ $0 == .loaded }), image == nil || drawn != style else { return }
+        let key = decodeKey
+        if let cached = model.decodedImage(key) {
+            drawn = style
+            image = cached
+            return
+        }
         let ordered = style.rightToLeft ? Array(pages.reversed()) : pages
         let datas = ordered.compactMap { model.data[$0] }
         guard datas.count == ordered.count else { return }
@@ -1173,6 +1289,7 @@ private struct ReaderSpread: View {
             return SpreadLayout.compose(halves)
         }.value
         drawn = style
+        if let composed { model.storeDecoded(composed, key: key, pages: pages) }
         withAnimation(.easeOut(duration: 0.25)) { image = composed }
     }
 }
