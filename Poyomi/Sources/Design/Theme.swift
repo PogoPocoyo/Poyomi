@@ -5,7 +5,8 @@ enum Theme {
     static let ink = Color(red: 0.047, green: 0.051, blue: 0.067)
     static let inkRaised = Color(red: 0.086, green: 0.090, blue: 0.114)
     static let paper = Color(red: 0.957, green: 0.937, blue: 0.906)
-    static let amber = Color(red: 0.925, green: 0.733, blue: 0.459)
+    /// The accent colour picked in Settings (amber unless changed).
+    static var amber: Color { AccentChoice.current.color }
     static let ember = Color(red: 0.949, green: 0.494, blue: 0.392)
     static let sage = Color(red: 0.580, green: 0.769, blue: 0.682)
     static let mist = Color(red: 0.588, green: 0.643, blue: 0.918)
@@ -18,14 +19,18 @@ enum Theme {
     static let hairline = Color.white.opacity(0.09)
     static let card = Color.white.opacity(0.055)
 
-    static let accentGradient = LinearGradient(colors: [amber, ember], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static var accentGradient: LinearGradient {
+        LinearGradient(colors: [amber, ember], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
 
+    /// Headlines: heavy, tight grotesque, like a film title card.
     static func display(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+        let heavy: Font.Weight = (weight == .bold || weight == .heavy || weight == .black) ? .heavy : .bold
+        return .system(size: size, weight: heavy, design: .default)
     }
 
     static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .rounded)
+        .system(size: size, weight: weight, design: .default)
     }
 
     static let spring = Animation.spring(response: 0.48, dampingFraction: 0.82)
@@ -60,7 +65,19 @@ struct CardModifier: ViewModifier {
     var padding: CGFloat = 18
     var radius: CGFloat = Theme.Radius.card
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .padding(padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            materialCard(content)
+        }
+    }
+
+    private func materialCard(_ content: Content) -> some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)

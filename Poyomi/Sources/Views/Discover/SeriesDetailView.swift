@@ -27,7 +27,12 @@ struct SeriesDetailView: View {
     @State private var launch: ReaderLaunch?
     @State private var websiteURL: URL?
     @State private var backdrop: UIImage?
+    /// A wide banner for the hero, when AniList has one for this title.
+    @State private var banner: UIImage?
     @State private var heroIn = false
+    /// The glass Continue bar at the bottom: shown once the hero's play button has scrolled away, then stretched open.
+    @State private var barShown = false
+    @State private var barExpanded = false
     @State private var confirmRemove = false
     @State private var migration: MigrationRequest?
     /// Where the series moved to, followed once the migration sheet has closed.
@@ -73,21 +78,41 @@ struct SeriesDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 24) {
-                hero
-                actions
-                if let summary = current.description, !summary.isEmpty { summaryCard(summary) }
-                if let tags = current.tags, !tags.isEmpty { tagsCard(tags) }
-                chaptersSection
+            VStack(alignment: .leading, spacing: 0) {
+                cinematicHero
+                VStack(alignment: .leading, spacing: 24) {
+                    titleBlock
+                    actions
+                    if let tags = current.tags, !tags.isEmpty { tagsCard(tags) }
+                    if volumes.count > 1 { volumesStrip }
+                    chaptersSection
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 130)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 60)
         }
         .scrollIndicators(.hidden)
+        .ignoresSafeArea(edges: .top)
         .background { backdropView }
+        .overlay(alignment: .bottom) { continueBar }
+        .onPreferenceChange(SeriesHeroOffsetKey.self) { offset in updateBar(heroOffset: offset) }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
+            if let book {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(Theme.bouncy) { library.update(book.id) { $0.isFavorite.toggle() } }
+                    } label: {
+                        Image(systemName: book.isFavorite ? "heart.fill" : "heart")
+                            .foregroundStyle(book.isFavorite ? Theme.ember : Theme.paper)
+                            .symbolEffect(.bounce, value: book.isFavorite)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .accessibilityLabel(book.isFavorite ? "Remove from favorites" : "Add to favorites")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("Reading mode", selection: Binding(get: { book?.series?.mode ?? current.suggestedMode },
@@ -226,70 +251,433 @@ struct SeriesDetailView: View {
             errorMessage = error.localizedDescription
         }
         if backdrop == nil, let url = current.cover, let data = await sources.coverData(sourceKey, url: url) {
-            let image = await Task.detached { SourceImageCache.downsample(data, maxWidth: 300) }.value
+            let image = await Task.detached { SourceImageCache.downsample(data, maxWidth: 900) }.value
             withAnimation(.easeOut(duration: 0.6)) { backdrop = image }
+        }
+        if banner == nil, let url = await BannerStore.bannerURL(for: current.title),
+           let data = try? await URLSession.shared.data(from: url).0 {
+            let image = await Task.detached { SourceImageCache.downsample(data, maxWidth: 1400) }.value
+            withAnimation(.easeOut(duration: 0.6)) { banner = image }
         }
     }
 
     // MARK: Hero
 
     private var backdropView: some View {
-        ZStack(alignment: .top) {
-            Theme.ink
-            if let backdrop {
-                Image(uiImage: backdrop)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(height: 560)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .blur(radius: 50)
-                    .opacity(0.6)
-                    .mask(LinearGradient(colors: [.black, .black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom))
-                    .transition(.opacity)
-            }
-            RadialGradient(colors: [tint.opacity(0.35), .clear], center: .top, startRadius: 10, endRadius: 460)
-                .frame(height: 620)
-        }
-        .ignoresSafeArea()
+        Color.black.ignoresSafeArea()
     }
 
-    private var hero: some View {
-        VStack(spacing: 16) {
-            Group {
-                if let book, book.coverFile != nil {
-                    CoverView(book: book, cornerRadius: 12, shadow: false)
-                } else {
-                    SourceCoverView(sourceKey: sourceKey, manga: current, cornerRadius: 12, shadow: false)
-                }
-            }
-            .frame(width: 180)
-            .shadow(color: tint.opacity(0.5), radius: 36, y: 22)
-            .shadow(color: .black.opacity(0.5), radius: 14, y: 12)
-            .rotation3DEffect(.degrees(heroIn || reduceMotion ? 0 : 24), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
-            .scaleEffect(heroIn || reduceMotion ? 1 : 0.88)
-            .padding(.top, 16)
+    /// Height of the artwork; a wide banner gets a shorter strip than a cover.
+    private var artHeight: CGFloat { banner != nil ? 290 : 370 }
+    /// How far the cover hangs below the artwork.
+    private static let coverOverhang: CGFloat = 64
 
-            VStack(spacing: 8) {
-                Text(current.title)
-                    .font(Theme.display(28, .bold))
-                    .foregroundStyle(Theme.paper)
-                    .multilineTextAlignment(.center)
-                if !current.creators.isEmpty {
-                    Text(current.creators.joined(separator: ", "))
-                        .font(Theme.ui(16, .medium))
-                        .foregroundStyle(tint)
-                        .multilineTextAlignment(.center)
+    /// Full-bleed artwork (a landscape banner when one exists, else the cover) that fades evenly into black along a
+    /// straight edge, with the cover over the fade and a glass play button. The art drifts slower than the page
+    /// (parallax) and stretches when pulled down.
+    private var cinematicHero: some View {
+        let reduced = reduceMotion
+        let height = artHeight
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(height: height)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    heroArt
+                        .visualEffect { content, proxy in
+                            let y = proxy.frame(in: .scrollView).minY
+                            return content.offset(y: reduced || y > 0 ? 0 : -y * 0.45)
+                        }
                 }
-                HStack(spacing: 8) {
-                    if let status = current.statusLabel { TagChip(text: status, symbol: "circle.fill", tint: current.status == "Ongoing" ? Theme.sage : Theme.mist) }
-                    if let source { TagChip(text: source.name, symbol: "puzzlepiece.extension.fill", tint: Theme.amber) }
-                    if !chapters.isEmpty { TagChip(text: "\(chapters.count) ch.", tint: Theme.paper) }
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.55),
+                        .init(color: .black.opacity(0.35), location: 0.82),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .visualEffect { content, proxy in
+                    let y = proxy.frame(in: .scrollView).minY
+                    return content.scaleEffect(y > 0 ? 1 + y / 320 : 1, anchor: .bottom)
+                }
+
+            heroCover
+                .frame(width: 120)
+                .shadow(color: .black.opacity(0.6), radius: 18, y: 12)
+                .scaleEffect(heroIn || reduced ? 1 : 0.85, anchor: .bottom)
+                .opacity(heroIn || reduced ? 1 : 0)
+                .padding(.leading, 20)
+                .padding(.top, height + Self.coverOverhang - 180)
+                .visualEffect { content, proxy in
+                    let y = proxy.frame(in: .scrollView).minY
+                    return content.offset(y: reduced || y > 0 ? 0 : -y * 0.15)
+                }
+
+            if let target = continueTarget, source != nil {
+                heroPlayButton(target)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 20)
+                    .padding(.top, height + Self.coverOverhang - 80)
+            }
+        }
+        .frame(height: height + Self.coverOverhang, alignment: .top)
+        .padding(.bottom, 20)
+        .animation(.easeInOut(duration: 0.4), value: banner != nil)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: SeriesHeroOffsetKey.self, value: proxy.frame(in: .scrollView).minY)
+            }
+        }
+        .onAppear { withAnimation(.spring(response: 0.75, dampingFraction: 0.68).delay(0.1)) { heroIn = true } }
+    }
+
+    private var heroArt: some View {
+        ZStack {
+            LinearGradient(colors: [tint, Color.black], startPoint: .top, endPoint: .bottom)
+            if let art = banner ?? backdrop {
+                Color.clear
+                    .overlay {
+                        Image(uiImage: art)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                    .clipped()
+                    .transition(.opacity)
+            }
+            // Keeps the status bar and toolbar buttons readable over bright art.
+            LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .center)
+        }
+    }
+
+    @ViewBuilder
+    private var heroCover: some View {
+        if let book, book.coverFile != nil {
+            CoverView(book: book, cornerRadius: 10, shadow: false)
+        } else {
+            SourceCoverView(sourceKey: sourceKey, manga: current, cornerRadius: 10, shadow: false)
+        }
+    }
+
+    private func heroPlayButton(_ target: (index: Int, page: Int, label: String)) -> some View {
+        Button { startReading(target) } label: {
+            Image(systemName: "play.fill")
+                .font(.system(size: 24, weight: .bold))
+                .foregroundStyle(Theme.ink)
+                .frame(width: 58, height: 58)
+                .background(Circle().fill(tint.gradient))
+                .frame(width: 76, height: 76)
+                .glassBackground(Circle(), interactive: true)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.88))
+        .scaleEffect(heroIn || reduceMotion ? 1 : 0.4)
+        .opacity(heroIn ? 1 : 0)
+        .accessibilityLabel(target.label)
+    }
+
+    private func startReading(_ target: (index: Int, page: Int, label: String)) {
+        guard source != nil else { Haptics.warning(); return }
+        Haptics.rigid()
+        launch = ReaderLaunch(chapters: chapters, index: target.index, startPage: target.page)
+    }
+
+    // MARK: Title
+
+    private var kindLine: String {
+        [source?.name, current.statusLabel, chapters.isEmpty ? nil : "\(chapters.count) chapters"]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
+    private var updatedLabel: String? {
+        guard let latest = chapters.compactMap(\.uploadDate).max() else { return nil }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(latest) { return "Today" }
+        if calendar.isDateInYesterday(latest) { return "Yesterday" }
+        return Format.shortDate.string(from: latest)
+    }
+
+    /// Eyebrow, a bold title with an underline that draws itself in, the meta row and the synopsis.
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(kindLine).eyebrow(BookPalette(tint).light)
+            Text(current.title)
+                .font(Theme.display(36, .heavy))
+                .foregroundStyle(Theme.paper)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
+            Capsule()
+                .fill(tint.gradient)
+                .frame(width: heroIn || reduceMotion ? 64 : 0, height: 3)
+                .padding(.top, 14)
+                .animation(.spring(response: 0.7, dampingFraction: 0.6).delay(0.3), value: heroIn)
+            HStack(alignment: .top, spacing: 22) {
+                if !current.creators.isEmpty {
+                    metaItem("Written by", current.creators.prefix(2).joined(separator: ", "))
+                }
+                if let updated = updatedLabel {
+                    metaItem("Updated", updated)
                 }
             }
-            .staggered(1)
+            .padding(.top, 16)
+            if let summary = current.description, !summary.isEmpty {
+                synopsis(summary)
+                    .padding(.top, 16)
+            }
         }
-        .onAppear { withAnimation(.spring(response: 0.75, dampingFraction: 0.7)) { heroIn = true } }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .staggered(1)
+    }
+
+    private func metaItem(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .foregroundStyle(Theme.secondaryText)
+            Text(value)
+                .fontWeight(.bold)
+                .foregroundStyle(Theme.paper)
+                .lineLimit(1)
+        }
+        .font(Theme.ui(13))
+    }
+
+    private func synopsis(_ summary: String) -> some View {
+        let long = summary.count > 180
+        let collapsed = long && !summaryExpanded
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(summary)
+                .font(Theme.ui(15))
+                .lineSpacing(5)
+                .foregroundStyle(Theme.paper.opacity(0.72))
+                .lineLimit(collapsed ? 4 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: collapsed ? 0.55 : 1),
+                        .init(color: .black.opacity(collapsed ? 0.1 : 1), location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+            if long {
+                Button(summaryExpanded ? "Show less" : "Read more") {
+                    Haptics.select()
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) { summaryExpanded.toggle() }
+                }
+                .font(Theme.ui(14, .heavy))
+                .foregroundStyle(BookPalette(tint).light)
+            }
+        }
+    }
+
+    // MARK: Volumes
+
+    private struct ChapterVolume: Identifiable {
+        let id: Int
+        let title: String
+        let range: String
+        let firstIndex: Int
+        let chapterKeys: [String]
+    }
+
+    private var hasVolumeNumbers: Bool { chapters.contains { $0.volumeNumber != nil } }
+
+    /// Chapters grouped by volume number, or in tens when the source doesn't give volumes.
+    private var volumes: [ChapterVolume] {
+        let list = chapters
+        guard !list.isEmpty else { return [] }
+        var bounds: [(Int, Int)] = []
+        var start = 0
+        if hasVolumeNumbers {
+            while start < list.count {
+                var end = start
+                while end + 1 < list.count && list[end + 1].volumeNumber == list[start].volumeNumber { end += 1 }
+                bounds.append((start, end))
+                start = end + 1
+            }
+        } else {
+            while start < list.count {
+                bounds.append((start, min(start + 9, list.count - 1)))
+                start += 10
+            }
+        }
+        var result: [ChapterVolume] = []
+        for (n, bound) in bounds.enumerated() {
+            let first = list[bound.0]
+            let last = list[bound.1]
+            let title = first.volumeNumber.map { "Vol. \(Self.format($0))" } ?? "Part \(n + 1)"
+            let range: String
+            if let a = first.chapterNumber, let z = last.chapterNumber {
+                range = a == z ? "Ch. \(Self.format(a))" : "Ch. \(Self.format(a))–\(Self.format(z))"
+            } else {
+                range = "\(bound.1 - bound.0 + 1) ch."
+            }
+            result.append(ChapterVolume(id: n, title: title, range: range, firstIndex: bound.0,
+                                        chapterKeys: list[bound.0...bound.1].map(\.key)))
+        }
+        return result
+    }
+
+    private static func format(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+    }
+
+    /// A strip of volume covers that turn in 3D as they scroll; a tap opens the volume's first chapter.
+    private var volumesStrip: some View {
+        let groups = volumes
+        let readSet = readKeys
+        let currentKey = book?.series?.lastChapterKey
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(hasVolumeNumbers ? "Volumes" : "Chapters")
+                    .font(Theme.display(24, .heavy))
+                    .foregroundStyle(Theme.paper)
+                Spacer()
+                Text("\(chapters.count) in \(groups.count) \(hasVolumeNumbers ? "volumes" : "parts")")
+                    .font(Theme.ui(13, .bold))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(groups) { group in
+                        let read = group.chapterKeys.allSatisfy { readSet.contains($0) }
+                        let isCurrent = currentKey.map { group.chapterKeys.contains($0) } ?? false
+                        Button {
+                            guard source != nil else { Haptics.warning(); return }
+                            Haptics.tap()
+                            launch = ReaderLaunch(chapters: chapters, index: group.firstIndex, startPage: 0)
+                        } label: {
+                            volumeTile(group, read: read, isCurrent: isCurrent)
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.94))
+                        .motionScrollTransition(axis: .horizontal) { content, phase in
+                            content
+                                .rotation3DEffect(.degrees(phase.value * 26), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+                                .scaleEffect(1 - abs(phase.value) * 0.06)
+                        }
+                        .accessibilityLabel("\(group.title), \(group.range)\(read ? ", read" : "")")
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .padding(.horizontal, -20)
+        }
+        .staggered(3)
+    }
+
+    private func volumeTile(_ group: ChapterVolume, read: Bool, isCurrent: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heroCover
+                .frame(width: 124)
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 56)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Text(group.range)
+                        .font(Theme.ui(10, .heavy))
+                        .tracking(1.2)
+                        .textCase(.uppercase)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(9)
+                }
+                .overlay(alignment: .topTrailing) {
+                    Text("\(group.id + 1)")
+                        .font(Theme.ui(13, .black))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(read ? Theme.sage : Color.white))
+                        .padding(8)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    if isCurrent {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint, lineWidth: 2.5)
+                    }
+                }
+                .opacity(read && !isCurrent ? 0.6 : 1)
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 8)
+            Text(isCurrent ? "Reading" : group.title)
+                .font(Theme.ui(12, .heavy))
+                .foregroundStyle(isCurrent ? BookPalette(tint).light : Theme.paper)
+                .lineLimit(1)
+        }
+        .frame(width: 124)
+    }
+
+    // MARK: Continue bar
+
+    /// Shows the bar once the hero's play button is mostly gone, then stretches it open: one glass shape morphing.
+    private func updateBar(heroOffset: CGFloat) {
+        let show = heroOffset < -250
+        guard show != barShown else { return }
+        if show {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { barShown = true }
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.72).delay(reduceMotion ? 0 : 0.12)) { barExpanded = true }
+        } else {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
+                barExpanded = false
+                barShown = false
+            }
+        }
+    }
+
+    private var continueSubtitle: String {
+        if let book, let series = book.series, series.chapterCount > 0 {
+            return "\(series.readChapters.count) of \(series.chapterCount) read · \(current.title)"
+        }
+        return current.title
+    }
+
+    @ViewBuilder
+    private var continueBar: some View {
+        if let target = continueTarget, source != nil, barShown {
+            let expanded = barExpanded
+            GlassGroup(spacing: 0) {
+                Button { startReading(target) } label: {
+                    HStack(spacing: 12) {
+                        if expanded {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(target.label)
+                                    .font(Theme.ui(16, .heavy))
+                                    .foregroundStyle(Theme.paper)
+                                    .lineLimit(1)
+                                Text(continueSubtitle)
+                                    .font(Theme.ui(12))
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            .transition(.opacity.combined(with: .offset(x: -12)))
+                            Spacer(minLength: 0)
+                        }
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(Theme.ink)
+                            .frame(width: 50, height: 50)
+                            .background(Circle().fill(tint.gradient))
+                    }
+                    .padding(.leading, expanded ? 22 : 7)
+                    .padding(.trailing, 7)
+                    .frame(height: 64)
+                    .frame(maxWidth: expanded ? .infinity : nil)
+                    .glassBackground(Capsule(), interactive: true)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.96))
+                .accessibilityLabel(target.label)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+            .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
+            .transition(.scale(scale: 0.4, anchor: .bottomTrailing).combined(with: .opacity))
+        }
     }
 
     // MARK: Actions
@@ -312,17 +700,6 @@ struct SeriesDetailView: View {
 
     private var actions: some View {
         VStack(spacing: 12) {
-            if let target = continueTarget {
-                Button {
-                    Haptics.rigid()
-                    launch = ReaderLaunch(chapters: chapters, index: target.index, startPage: target.page)
-                } label: {
-                    Label(target.label, systemImage: "book.pages.fill")
-                }
-                .buttonStyle(PrimaryButtonStyle(tint: tint))
-                .disabled(source == nil)
-                .transition(.scale(scale: 0.9).combined(with: .opacity))
-            }
             if let book {
                 HStack(spacing: 10) {
                     ForEach([ReadingStatus.wantToRead, .reading, .finished]) { status in
@@ -669,6 +1046,12 @@ struct ChapterRow: View {
                 .accessibilityLabel("Download failed")
         }
     }
+}
+
+/// Where the series hero sits in the scroll view (0 at rest, negative once scrolled).
+private struct SeriesHeroOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// Caches what the series page derives from its chapter list and read chapters. The inputs are compared first,

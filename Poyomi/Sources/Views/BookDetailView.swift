@@ -152,24 +152,8 @@ struct BookDetailView: View {
     // MARK: Backdrop
 
     private func backdrop(_ book: Book) -> some View {
-        ZStack(alignment: .top) {
-            Theme.ink
-            if let file = book.coverFile, let image = CoverStore.image(named: file) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(height: 520)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .blur(radius: 60)
-                    .opacity(0.55)
-                    .mask(LinearGradient(colors: [.black, .black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom))
-            }
-            RadialGradient(colors: [book.tint.opacity(0.45), .clear], center: .top, startRadius: 10, endRadius: 460)
-                .frame(height: 640)
-            LinearGradient(colors: [.clear, Theme.ink.opacity(0.4)], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+        Color.black
+            .ignoresSafeArea()
     }
 
     // MARK: Hero

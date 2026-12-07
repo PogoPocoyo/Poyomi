@@ -30,14 +30,7 @@ struct ReadingSessionView: View {
 
     private func content(_ book: Book) -> some View {
         ZStack {
-            Theme.ink.ignoresSafeArea()
-            Circle()
-                .fill(book.tint.opacity(isRunning ? 0.4 : 0.18))
-                .frame(width: 520, height: 520)
-                .blur(radius: 120)
-                .scaleEffect(breathe ? 1.15 : 0.85)
-                .offset(y: -120)
-                .ignoresSafeArea()
+            Color.black.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 HStack {

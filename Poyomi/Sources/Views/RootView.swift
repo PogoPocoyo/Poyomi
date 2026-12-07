@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum AppTab: String, CaseIterable, Identifiable {
-    case library, discover, desk, insights
+    case library, discover, insights, settings
 
     var id: String { rawValue }
 
@@ -9,8 +9,8 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .library: "Library"
         case .discover: "Discover"
-        case .desk: "Desk"
         case .insights: "Insights"
+        case .settings: "Settings"
         }
     }
 
@@ -18,9 +18,14 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .library: "books.vertical.fill"
         case .discover: "safari.fill"
-        case .desk: "book.pages.fill"
         case .insights: "chart.bar.xaxis"
+        case .settings: "gearshape.fill"
         }
+    }
+
+    /// The tabs in the bar; Insights only when it's switched on in Settings.
+    static func visible(showingInsights: Bool) -> [AppTab] {
+        showingInsights ? [.library, .discover, .insights, .settings] : [.library, .discover, .settings]
     }
 }
 
@@ -31,6 +36,8 @@ enum Route: Hashable {
     case globalSearch(query: String)
     case updates
     case settings
+    case desk
+    case profile
     case history
 }
 
@@ -40,6 +47,9 @@ struct RootView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
+    @AppStorage(AppSettings.insightsTabKey) private var insightsTab = false
+    @AppStorage(AppSettings.coverTintKey) private var coverTint = true
+    @AppStorage(AppSettings.accentKey) private var accent: AccentChoice = .amber
     @State private var tab: AppTab = .library
     @State private var path: [Route] = []
     /// The open search sheet (tab bar search, empty-state buttons), nil when closed.
@@ -56,22 +66,27 @@ struct RootView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ZStack(alignment: .bottom) {
-                BookGradientBackground(tint: highlightedTint ?? ambientTint, fade: scrollFade)
+                // The tinted gradient belongs to the Library home only; every other screen is plain black.
+                Color.black.ignoresSafeArea()
+                if tab == .library {
+                    BookGradientBackground(tint: backgroundTint, fade: scrollFade)
+                        .transition(.opacity)
+                }
 
                 ZStack {
                     switch tab {
                     case .library:
                         LibraryView(onSearch: { searchRequest = SearchRequest() })
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: -24)), removal: .opacity))
+                            .transition(tabTransition)
                     case .discover:
                         DiscoverView()
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.03)), removal: .opacity))
-                    case .desk:
-                        DeskView(onSearch: { searchRequest = SearchRequest() })
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97)), removal: .opacity))
+                            .transition(tabTransition)
                     case .insights:
                         InsightsView()
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 24)), removal: .opacity))
+                            .transition(tabTransition)
+                    case .settings:
+                        SettingsView(isTab: true)
+                            .transition(tabTransition)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -83,7 +98,8 @@ struct RootView: View {
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
 
-                FloatingTabBar(selection: $tab, onSearch: { searchRequest = $0 })
+                CinematicTabBar(tabs: AppTab.visible(showingInsights: insightsTab), selection: $tab,
+                                accent: accent.color, onSearch: { searchRequest = $0 })
                     .padding(.bottom, 6)
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -107,13 +123,25 @@ struct RootView: View {
                     UpdatesView()
                 case .settings:
                     SettingsView()
+                case .desk:
+                    DeskView(onSearch: { searchRequest = SearchRequest() })
+                        .background(AmbientBackground(tint: library.reading.first?.tint ?? Theme.sage))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbarBackground(.hidden, for: .navigationBar)
+                case .profile:
+                    InsightsView(asProfile: true)
+                        .background(AmbientBackground(tint: Theme.mist))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbarBackground(.hidden, for: .navigationBar)
                 case .history:
                     HistoryView()
                 }
             }
         }
+        // A new accent redraws everything with it (the open tab is kept).
+        .id(accent)
         .environment(\.zoomNamespace, zoom)
-        .tint(Theme.amber)
+        .tint(accent.color)
         // Pushed in onDismiss rather than after a fixed delay: a push while the sheet is still closing can be dropped,
         // and the close takes longer on slow devices.
         .sheet(item: $searchRequest, onDismiss: pushRouteAfterSearch) { request in
@@ -128,6 +156,10 @@ struct RootView: View {
             consume(router.pending)
         }
         .onChange(of: router.pending) { _, request in consume(request) }
+        // Turning the Insights tab off while it's open goes back to Library.
+        .onChange(of: insightsTab) { _, shown in
+            if !shown && tab == .insights { tab = .library }
+        }
         .onChange(of: router.pendingSearch) { _, request in
             guard let request else { return }
             router.pendingSearch = nil
@@ -159,20 +191,40 @@ struct RootView: View {
         path.append(route)
     }
 
+    /// Tabs slide in from the side they sit on and come into focus out of a blur.
+    private var tabTransition: AnyTransition {
+        if reduceMotion.isReduced(system: systemReduceMotion) { return .opacity }
+        return .asymmetric(insertion: .opacity.combined(with: .offset(x: 46)).combined(with: .scale(scale: 0.98)),
+                           removal: .opacity)
+    }
+
+    /// The background's colour: the highlighted book's, unless cover tinting is off.
+    private var backgroundTint: Color {
+        guard coverTint else { return ambientTint }
+        return highlightedTint ?? ambientTint
+    }
+
     /// The gradient's colour when the tab highlights no book.
     private var ambientTint: Color {
         switch tab {
-        case .library: library.reading.first?.tint ?? Theme.amber
+        case .library: (coverTint ? library.reading.first?.tint : nil) ?? Theme.amber
         case .discover: Theme.ember
-        case .desk: library.reading.first?.tint ?? Theme.sage
         case .insights: Theme.mist
+        case .settings: Theme.mist
         }
     }
 
     private func applyLaunchOptions() {
         guard !didApplyLaunchOptions else { return }
         didApplyLaunchOptions = true
-        if let raw = LaunchOptions.value(after: "-PoyomiTab"), let selected = AppTab(rawValue: raw) { tab = selected }
+        if let raw = LaunchOptions.value(after: "-PoyomiTab") {
+            // Desk and Insights were tabs once; they now open from Library.
+            switch raw {
+            case "desk": path = [.desk]
+            case "insights": path = [.profile]
+            default: if let selected = AppTab(rawValue: raw) { tab = selected }
+            }
+        }
         if let raw = LaunchOptions.value(after: "-PoyomiOpenBook"), let index = Int(raw), library.books.indices.contains(index) {
             path = [.book(library.books[index].id)]
         }
@@ -228,112 +280,6 @@ struct RootView: View {
         if LaunchOptions.arguments.contains("-PoyomiOpenFirstSeries"),
            let first = try? await sources.list(installed, listing: listing, page: 1).entries.first {
             path = [.series(SeriesRoute(sourceKey: installed.key, manga: first))]
-        }
-    }
-}
-
-// MARK: - Floating tab bar
-
-struct FloatingTabBar: View {
-    @Binding var selection: AppTab
-    /// Opens the search sheet: empty from a tap, a recent query from the long-press menu.
-    var onSearch: (SearchRequest) -> Void
-    @Environment(\.poyomiReduceMotion) private var reduceMotion
-    @AppStorage(AppSettings.recentSourceSearchesKey) private var recentsRaw = ""
-    @State private var searchTaps = 0
-    @Namespace private var pill
-
-    var body: some View {
-        HStack(spacing: 12) {
-            // A fixed-width track: the selected pill grows inside it and the others share what's left, so the
-            // search button never shifts sideways when the tab changes.
-            HStack(spacing: 2) {
-                ForEach(AppTab.allCases) { tab in
-                    tabButton(tab)
-                }
-            }
-            .padding(5)
-            .frame(maxWidth: .infinity)
-            .glassBackground(Capsule())
-
-            searchButton
-        }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: 560)
-        .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
-    }
-
-    private func tabButton(_ tab: AppTab) -> some View {
-        let selected = selection == tab
-        return Button {
-            guard !selected else { return }
-            Haptics.select()
-            withAnimation(reduceMotion ? Theme.fade : .spring(response: 0.44, dampingFraction: 0.78)) { selection = tab }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: tab.symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .symbolEffect(.bounce, value: reduceMotion ? false : selected)
-                if selected {
-                    Text(tab.title)
-                        .font(Theme.ui(14, .bold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .transition(reduceMotion ? AnyTransition.opacity
-                                    : AnyTransition.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.6, anchor: .leading)),
-                                                  removal: .opacity.animation(.easeOut(duration: 0.1))))
-                }
-            }
-            .foregroundStyle(selected ? Theme.ink : Theme.paper.opacity(0.72))
-            .padding(.horizontal, selected ? 18 : 10)
-            .frame(height: 48)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(Theme.accentGradient)
-                        .shadow(color: Theme.amber.opacity(0.45), radius: 10, y: 4)
-                        .matchedGeometryEffect(id: "pill", in: pill)
-                }
-            }
-            .frame(maxWidth: selected ? nil : .infinity)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .layoutPriority(selected ? 1 : 0)
-        .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var searchButton: some View {
-        Button {
-            // Soft, not rigid: this only opens a sheet, it doesn't commit anything.
-            Haptics.soft()
-            searchTaps += 1
-            onSearch(SearchRequest())
-        } label: {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Theme.amber)
-                .symbolEffect(.bounce, value: reduceMotion ? 0 : searchTaps)
-                .frame(width: 58, height: 58)
-                .glassBackground(Circle(), interactive: true)
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressableStyle(scale: 0.86))
-        .accessibilityLabel("Search")
-        .accessibilityHint("Search every installed source")
-        .contextMenu {
-            // Only recent searches: with none, the menu is empty and doesn't open.
-            let recents = Array(AppSettings.recentSourceSearches(from: recentsRaw).prefix(3))
-            if !recents.isEmpty {
-                Section("Recent") {
-                    ForEach(recents, id: \.self) { recent in
-                        Button {
-                            onSearch(SearchRequest(query: recent, focus: false))
-                        } label: { Label(recent, systemImage: "clock.arrow.circlepath") }
-                    }
-                }
-            }
         }
     }
 }

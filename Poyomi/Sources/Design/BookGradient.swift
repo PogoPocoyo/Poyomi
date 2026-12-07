@@ -17,7 +17,7 @@ struct BookGradientBackground: View {
     /// The current tab's scroll position.
     var fade: ScrollFade
     /// Scroll distance over which the gradient fades to black.
-    var fadeDistance: CGFloat = 320
+    var fadeDistance: CGFloat = 220
     @Environment(\.poyomiReduceMotion) private var reduceMotion
     @State private var driftA = false
     @State private var driftB = false
@@ -41,14 +41,14 @@ struct BookGradientBackground: View {
                     blob(palette.light, width: w * 0.9, height: w * 0.62, softness: 80)
                         .offset(x: driftA ? -w * 0.12 : w * 0.16, y: driftB ? h * 0.02 : -h * 0.06)
                 }
-                .frame(width: w, height: h * 0.72)
+                .frame(width: w, height: h * 0.5)
                 .opacity(0.78)
                 // Ends in pure black well above the bottom of the screen.
                 .mask {
                     LinearGradient(stops: [
                         .init(color: .black, location: 0),
-                        .init(color: .black.opacity(0.75), location: 0.35),
-                        .init(color: .black.opacity(0.25), location: 0.7),
+                        .init(color: .black.opacity(0.7), location: 0.3),
+                        .init(color: .black.opacity(0.2), location: 0.65),
                         .init(color: .clear, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 }

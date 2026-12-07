@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 /// App-wide preferences, storage, sources and backup.
 /// Every section is a `section` card filled with `row`, `buttonRow` and `toggleRow`, so a new setting is one call.
 struct SettingsView: View {
+    /// Shown as a main tab (over the shared background, with room for the tab bar) rather than pushed.
+    var isTab = false
+
     @Environment(LibraryStore.self) private var library
     @Environment(SourceManager.self) private var sources
     @Environment(DownloadStore.self) private var downloads
@@ -14,6 +17,10 @@ struct SettingsView: View {
     @AppStorage(AppSettings.librarySortKey) private var librarySort: LibrarySort = .recent
     @AppStorage(AppSettings.imageCacheLimitKey) private var cacheLimit: ImageCacheLimit = ImageCacheLimit.default
     @AppStorage(AppSettings.reduceMotionKey) private var reduceMotion: ReduceMotionSetting = .system
+    @AppStorage(AppSettings.insightsTabKey) private var insightsTab = false
+    @AppStorage(AppSettings.coverTintKey) private var coverTint = true
+    @AppStorage(AppSettings.tabLabelsKey) private var tabLabels = true
+    @AppStorage(AppSettings.accentKey) private var accent: AccentChoice = .amber
     @AppStorage(AppSettings.autoBackupFrequencyKey) private var backupFrequency: AutoBackupFrequency = .off
     @AppStorage(AppSettings.autoBackupKeepKey) private var backupKeep = AutoBackup.defaultKeep
     @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
@@ -42,33 +49,24 @@ struct SettingsView: View {
     private var followedCount: Int { UpdateChecker.dueSeries(library.books).count }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                readingSection
-                    .staggered(0)
-                librarySection
-                    .staggered(1)
-                appearanceSection
-                    .staggered(2)
-                PrivacySettingsSection()
-                    .staggered(2)
-                updatesSection
-                    .staggered(3)
-                storageSection
-                    .staggered(4)
-                sourcesSection
-                    .staggered(5)
-                dataSection
-                    .staggered(6)
-                aboutSection
-                    .staggered(7)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24, pinnedViews: [.sectionHeaders]) {
+                    header
+                    Section {
+                        settingsSections
+                    } header: {
+                        jumpBar(proxy)
+                    }
+                }
+                .reportsScrollFade()
+                .padding(.horizontal, 20)
+                .padding(.top, isTab ? 8 : 0)
+                .padding(.bottom, isTab ? 130 : 60)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 60)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
-        .background(AmbientBackground(tint: Theme.mist))
+        .background { if !isTab { AmbientBackground(tint: Theme.mist) } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         // The reader may have changed the defaults since this screen was last shown.
@@ -119,10 +117,65 @@ struct SettingsView: View {
         .sheet(isPresented: $showSourceManager) { SourceManagerView() }
     }
 
+    /// Every settings card, in order; each has an id (its title) for the jump bar.
+    @ViewBuilder
+    private var settingsSections: some View {
+        appearanceSection
+            .staggered(0)
+        PrivacySettingsSection()
+            .id("Privacy")
+            .staggered(0)
+        readingSection
+            .staggered(1)
+        librarySection
+            .staggered(2)
+        updatesSection
+            .staggered(3)
+        storageSection
+            .staggered(4)
+        sourcesSection
+            .staggered(5)
+        dataSection
+            .staggered(6)
+        aboutSection
+            .staggered(7)
+    }
+
+    /// Pinned chips that jump to each section, so long settings are quick to get around.
+    private func jumpBar(_ proxy: ScrollViewProxy) -> some View {
+        let targets: [(label: String, symbol: String, section: String)] = [
+            ("Appearance", "paintpalette", "Appearance"), ("Privacy", "lock", "Privacy"), ("Reading", "book", "Reading"), ("Library", "books.vertical", "Library"),
+            ("Updates", "bell", "Updates"), ("Storage", "internaldrive", "Downloads & storage"),
+            ("Sources", "puzzlepiece.extension", "Sources"), ("Backup", "externaldrive", "Data & backup"), ("About", "info.circle", "About"),
+        ]
+        return ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(targets, id: \.section) { target in
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { proxy.scrollTo(target.section, anchor: .top) }
+                    } label: {
+                        Label(target.label, systemImage: target.symbol)
+                            .font(Theme.ui(13, .bold))
+                            .foregroundStyle(Theme.paper)
+                            .padding(.horizontal, 14)
+                            .frame(height: 38)
+                            .glassBackground(Capsule(), interactive: true)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
+    }
+
     // MARK: Header
 
     private var header: some View {
-        ScreenHeader(eyebrow: appVersion.map { "Poyomi \($0)" } ?? "Poyomi", title: "Settings")
+        ScreenHeader(eyebrow: appVersion.map { "Poyomi \($0)" } ?? "Poyomi", title: "Settings", size: isTab ? .root : .pushed)
     }
 
     private var appVersion: String? {
@@ -159,6 +212,12 @@ struct SettingsView: View {
                         menuLabel(reader.spreads.title)
                     }
                 }
+                divider
+                VStack(alignment: .leading, spacing: 12) {
+                    SettingsRowLabel(symbol: "book.pages", title: "Page turn", subtitle: "How pages move when reading page by page")
+                    GlassSegmented(options: PageTurnStyle.allCases, selection: readerBinding(\.pageTurn), title: { $0.title })
+                }
+                .padding(.vertical, 8)
                 divider
                 toggleRow("hand.tap", "Tap zones", subtitle: "Tap the edges of the page to move", isOn: readerBinding(\.tapZones))
                 divider
@@ -291,24 +350,72 @@ struct SettingsView: View {
     // MARK: Appearance
 
     private var appearanceSection: some View {
-        section("Appearance", footer: "Reducing motion turns off 3D tilts, dealt-in cards, drifting backgrounds and confetti.") {
-            row("wand.and.stars", "Reduce motion", subtitle: reduceMotionSubtitle) {
-                Menu {
-                    Picker("Reduce motion", selection: $reduceMotion) {
-                        ForEach(ReduceMotionSetting.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
+        section("Appearance", footer: "Calm turns off parallax, cover morphs, page curls, 3D tilts and confetti.") {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsRowLabel(symbol: "paintbrush.pointed", title: "Accent colour", subtitle: accent.title)
+                accentPicker
+            }
+            .padding(.vertical, 8)
+            divider
+            toggleRow("character.textbox", "Tab bar labels", subtitle: "Names under the tab icons", isOn: $tabLabels)
+            divider
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsRowLabel(symbol: "wand.and.stars", title: "Motion", subtitle: motionSubtitle)
+                GlassSegmented(options: MotionLevel.allCases, selection: motionBinding, title: { $0.title })
+            }
+            .padding(.vertical, 8)
+            divider
+            toggleRow("chart.bar.xaxis", "Insights in tab bar", subtitle: "Your profile button in Library always opens it",
+                      isOn: $insightsTab)
+            divider
+            toggleRow("paintpalette", "Tint with cover art", subtitle: "The background takes its colour from the book you’re on",
+                      isOn: $coverTint)
+        }
+    }
+
+    private var accentPicker: some View {
+        HStack(spacing: 0) {
+            ForEach(AccentChoice.allCases) { choice in
+                let selected = choice == accent
+                Button {
+                    guard !selected else { return }
+                    Haptics.select()
+                    accent = choice
                 } label: {
-                    menuLabel(reduceMotion.title)
+                    Circle()
+                        .fill(choice.color.gradient)
+                        .frame(width: 30, height: 30)
+                        .overlay {
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .heavy))
+                                    .foregroundStyle(Theme.ink)
+                            }
+                        }
+                        .padding(4)
+                        .overlay { Circle().strokeBorder(selected ? choice.color : .clear, lineWidth: 2) }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(PressableStyle(scale: 0.85))
+                .accessibilityLabel(choice.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
 
-    private var reduceMotionSubtitle: String? {
-        guard reduceMotion == .system else { return nil }
-        return systemReduceMotion ? "On in iOS Settings" : "Off in iOS Settings"
+    /// Full or Calm. Until one is picked, this follows the iOS Reduce Motion switch.
+    private var motionBinding: Binding<MotionLevel> {
+        Binding(get: { reduceMotion.isReduced(system: systemReduceMotion) ? .calm : .full },
+                set: { reduceMotion = $0 == .calm ? .on : .off })
+    }
+
+    private var motionSubtitle: String {
+        if reduceMotion == .system {
+            return systemReduceMotion ? "Calm, following Reduce Motion in iOS" : "Parallax, cover morphs and page curls"
+        }
+        return reduceMotion == .on ? "Simple fades, nothing that moves on its own" : "Parallax, cover morphs and page curls"
     }
 
     // MARK: Updates
@@ -653,6 +760,12 @@ struct SettingsView: View {
     /// A titled card. Rows inside are separated with `divider`.
     private func section<Content: View>(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            // Scroll target for the jump bar, reaching above the card so it lands below the pinned chips.
+            Color.clear
+                .frame(height: 70)
+                .id(title)
+                .padding(.top, -70)
+                .frame(height: 0)
             Text(title).sectionTitle()
                 .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 4) {

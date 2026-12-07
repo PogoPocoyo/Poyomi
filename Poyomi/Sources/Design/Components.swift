@@ -2,52 +2,15 @@ import SwiftUI
 
 // MARK: - Ambient background
 
-/// Slowly drifting, blurred colour fields behind every screen.
+/// The plain black backdrop behind every screen except the Library home, which has the book-tinted gradient.
+/// `tint` is kept so call sites can stay as they are.
 struct AmbientBackground: View {
     var tint: Color = Theme.amber
-    @Environment(\.poyomiReduceMotion) private var reduceMotion
-    @State private var drift = false
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            ZStack {
-                Theme.ink
-                Circle()
-                    .fill(tint.opacity(0.32))
-                    .frame(width: w * 1.1)
-                    .blur(radius: 110)
-                    .offset(x: drift ? w * 0.32 : -w * 0.3, y: drift ? -geo.size.height * 0.36 : -geo.size.height * 0.46)
-                Circle()
-                    .fill(Theme.mist.opacity(0.2))
-                    .frame(width: w * 0.95)
-                    .blur(radius: 120)
-                    .offset(x: drift ? -w * 0.36 : w * 0.3, y: drift ? geo.size.height * 0.34 : geo.size.height * 0.2)
-                Circle()
-                    .fill(Theme.ember.opacity(0.13))
-                    .frame(width: w * 0.8)
-                    .blur(radius: 100)
-                    .offset(x: drift ? w * 0.2 : -w * 0.15, y: drift ? 0 : geo.size.height * 0.12)
-                LinearGradient(colors: [.clear, Theme.ink.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .animation(.easeInOut(duration: 1.4), value: tint)
-        .onAppear { setDrifting(!reduceMotion) }
-        // Settings can flip this while the background is on screen, so settle or start drifting right away.
-        .onChange(of: reduceMotion) { _, reduced in setDrifting(!reduced) }
-    }
-
-    /// Endless drifting is decorative; it stays put when motion is reduced.
-    private func setDrifting(_ on: Bool) {
-        if on {
-            withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { drift = true }
-        } else if drift {
-            // A plain animation replaces the repeating one, which stops it.
-            withAnimation(Theme.fade) { drift = false }
-        }
+        Color.black
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
     }
 }
 
