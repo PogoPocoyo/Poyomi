@@ -67,10 +67,13 @@ enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// Reader preferences. Global defaults live in `UserDefaults`; a series can override reading mode, fit and border cropping.
+/// Reader preferences. Global defaults live in `UserDefaults`; a series can override reading mode, fit, border cropping
+/// and sharpening.
 struct ReaderSettings: Equatable {
     var fit: ReaderFit = .width
     var cropBorders = false
+    /// Sharpen low-resolution pages with the on-device upscaling model.
+    var upscale = false
     /// Tap the left/right (paged) or top/bottom (vertical) thirds of the screen to move; the centre toggles controls.
     var tapZones = true
     var invertTaps = false
@@ -93,6 +96,7 @@ struct ReaderSettings: Equatable {
     private enum Key {
         static let fit = "reader.fit"
         static let crop = "reader.cropBorders"
+        static let upscale = "reader.upscale"
         static let tapZones = "reader.tapZones"
         static let invert = "reader.invertTaps"
         static let brightness = "reader.brightness"
@@ -109,6 +113,7 @@ struct ReaderSettings: Equatable {
         var settings = ReaderSettings()
         if let raw = defaults.string(forKey: Key.fit), let fit = ReaderFit(rawValue: raw) { settings.fit = fit }
         if defaults.object(forKey: Key.crop) != nil { settings.cropBorders = defaults.bool(forKey: Key.crop) }
+        if defaults.object(forKey: Key.upscale) != nil { settings.upscale = defaults.bool(forKey: Key.upscale) }
         if defaults.object(forKey: Key.tapZones) != nil { settings.tapZones = defaults.bool(forKey: Key.tapZones) }
         if defaults.object(forKey: Key.invert) != nil { settings.invertTaps = defaults.bool(forKey: Key.invert) }
         if defaults.object(forKey: Key.brightness) != nil {
@@ -129,6 +134,7 @@ struct ReaderSettings: Equatable {
     func save(to defaults: UserDefaults = .standard) {
         defaults.set(fit.rawValue, forKey: Key.fit)
         defaults.set(cropBorders, forKey: Key.crop)
+        defaults.set(upscale, forKey: Key.upscale)
         defaults.set(tapZones, forKey: Key.tapZones)
         defaults.set(invertTaps, forKey: Key.invert)
         defaults.set(brightness, forKey: Key.brightness)
@@ -145,6 +151,7 @@ struct ReaderSettings: Equatable {
         var settings = self
         if let fit = series?.fitMode { settings.fit = fit }
         if let crop = series?.cropBorders { settings.cropBorders = crop }
+        if let upscale = series?.upscale { settings.upscale = upscale }
         return settings
     }
 

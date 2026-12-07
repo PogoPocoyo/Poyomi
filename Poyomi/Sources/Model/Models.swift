@@ -229,6 +229,7 @@ struct BackupPreferences: Codable, Equatable {
     // Reader defaults (`ReaderSettings`).
     var fit: String? = nil
     var cropBorders: Bool? = nil
+    var upscale: Bool? = nil
     var tapZones: Bool? = nil
     var invertTaps: Bool? = nil
     var brightness: Double? = nil
@@ -253,7 +254,7 @@ extension BackupPreferences {
         func value<T: Decodable>(_ key: CodingKeys) -> T? {
             try? container.decodeIfPresent(T.self, forKey: key)
         }
-        self.init(fit: value(.fit), cropBorders: value(.cropBorders), tapZones: value(.tapZones), invertTaps: value(.invertTaps),
+        self.init(fit: value(.fit), cropBorders: value(.cropBorders), upscale: value(.upscale), tapZones: value(.tapZones), invertTaps: value(.invertTaps),
                   brightness: value(.brightness), filter: value(.filter), keepScreenOn: value(.keepScreenOn),
                   autoScrollSpeed: value(.autoScrollSpeed), spreads: value(.spreads), deleteAfterReading: value(.deleteAfterReading),
                   downloadsWifiOnly: value(.downloadsWifiOnly), imageCacheLimit: value(.imageCacheLimit),
@@ -264,7 +265,7 @@ extension BackupPreferences {
     static func collect(from defaults: UserDefaults = .standard) -> BackupPreferences {
         let reader = ReaderSettings.load(from: defaults)
         return BackupPreferences(
-            fit: reader.fit.rawValue, cropBorders: reader.cropBorders, tapZones: reader.tapZones, invertTaps: reader.invertTaps,
+            fit: reader.fit.rawValue, cropBorders: reader.cropBorders, upscale: reader.upscale, tapZones: reader.tapZones, invertTaps: reader.invertTaps,
             brightness: reader.brightness, filter: reader.filter.rawValue, keepScreenOn: reader.keepScreenOn,
             autoScrollSpeed: reader.autoScrollSpeed, spreads: reader.spreads.rawValue, deleteAfterReading: reader.deleteAfterReading,
             downloadsWifiOnly: defaults.bool(forKey: AppSettings.downloadsWifiOnlyKey),
@@ -279,6 +280,7 @@ extension BackupPreferences {
         var reader = ReaderSettings.load(from: defaults)
         if let fit = fit.flatMap(ReaderFit.init(rawValue:)) { reader.fit = fit }
         if let cropBorders { reader.cropBorders = cropBorders }
+        if let upscale { reader.upscale = upscale }
         if let tapZones { reader.tapZones = tapZones }
         if let invertTaps { reader.invertTaps = invertTaps }
         if let brightness, brightness.isFinite {

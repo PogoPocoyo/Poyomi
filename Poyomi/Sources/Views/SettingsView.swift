@@ -180,7 +180,7 @@ struct SettingsView: View {
     // MARK: Reading
 
     private var readingSection: some View {
-        section("Reading", footer: "Series where you picked a fit or cropping in the reader keep their own choice.") {
+        section("Reading", footer: "Series where you picked a fit, cropping or sharpening in the reader keep their own choice.") {
             Group {
                 VStack(alignment: .leading, spacing: 12) {
                     SettingsRowLabel(symbol: "aspectratio", title: "Page fit")
@@ -189,7 +189,12 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 8)
                 divider
-                toggleRow("crop", "Crop borders", subtitle: "Trim plain white or black margins", isOn: readerBinding(\.cropBorders))
+                Group {
+                    toggleRow("crop", "Crop borders", subtitle: "Trim plain white or black margins", isOn: readerBinding(\.cropBorders))
+                    divider
+                    toggleRow("sparkles", "Sharpen pages", subtitle: "Upscale low-resolution pages with AI, on this device",
+                              isOn: readerBinding(\.upscale))
+                }
                 divider
                 row("book", "Two-page spreads", subtitle: "Facing pages side by side when reading page by page") {
                     Menu {
@@ -246,7 +251,7 @@ struct SettingsView: View {
         let count = library.readerOverrideCount
         return buttonRow("arrow.uturn.backward", "Reset series overrides",
                          subtitle: count == 0 ? "Every series uses these defaults"
-                                              : "\(count) \(count == 1 ? "series has its" : "series have their") own fit or cropping",
+                                              : "\(count) \(count == 1 ? "series has its" : "series have their") own reader choices",
                          enabled: count > 0) {
             confirmResetOverrides = true
         }
@@ -256,7 +261,7 @@ struct SettingsView: View {
                 withAnimation(Theme.spring) { library.resetReaderOverrides() }
             }
         } message: {
-            Text("Every series will use the fit and cropping set here.")
+            Text("Every series will use the fit, cropping and sharpening set here.")
         }
     }
 
