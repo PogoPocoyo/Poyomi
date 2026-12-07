@@ -462,40 +462,53 @@ struct ReaderView: View {
     }
 
     /// Pages, or spreads, then the chapter end. Tags are page indices, or spread indices while spreads are on.
+    /// A paging scroll view rather than a page-style TabView: an animated selection change on a TabView that
+    /// gets interrupted (a quick second tap or swipe) could leave it resting halfway between two pages.
     private var paged: some View {
         GeometryReader { geo in
             let layout = spreadLayout
-            TabView(selection: Binding(get: { selection(showing: page) }, set: { select($0) })) {
-                if let layout {
-                    ForEach(layout.spreads, id: \.self) { spread in
-                        spreadPage(spread, size: geo.size)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .pageTurn(turnStyle)
-                            .environment(\.layoutDirection, .leftToRight)
-                            .tag(layout.spreadIndex(containing: spread.first ?? 0))
+            let slots = (layout?.spreads.count ?? pageCount) + 1
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(0..<slots, id: \.self) { slot in
+                            pagedSlot(slot, layout: layout, size: geo.size)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .pageTurn(turnStyle)
+                                .environment(\.layoutDirection, .leftToRight)
+                                .id(slot)
+                        }
                     }
-                } else {
-                    ForEach(0..<pageCount, id: \.self) { i in
-                        singlePage(i, size: geo.size)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .pageTurn(turnStyle)
-                            .environment(\.layoutDirection, .leftToRight)
-                            .tag(i)
-                    }
+                    .scrollTargetLayout()
                 }
-                chapterEnd
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .pageTurn(turnStyle)
-                    .environment(\.layoutDirection, .leftToRight)
-                    .tag(layout?.spreads.count ?? pageCount)
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: Binding(get: { Optional(selection(showing: page)) },
+                                            set: { newValue in if let newValue { select(newValue) } }))
+                .scrollIndicators(.hidden)
+                .onAppear { proxy.scrollTo(selection(showing: page)) }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .environment(\.layoutDirection, mode == .rightToLeft ? .rightToLeft : .leftToRight)
-            // Tags switch between page and spread indices when spreads turn on or off (often mid-rotation); a fresh
-            // TabView starts from `page` instead of reporting its old index, which would mean something else now.
+            // Slots switch between page and spread indices when spreads turn on or off (often mid-rotation); a fresh
+            // scroll view starts from `page` instead of reporting its old index, which would mean something else now.
             .id(layout != nil)
         }
         .ignoresSafeArea()
+    }
+
+    /// One paged slot: a page, a spread, or the chapter end after the last one.
+    @ViewBuilder
+    private func pagedSlot(_ slot: Int, layout: SpreadLayout?, size: CGSize) -> some View {
+        if let layout {
+            if slot < layout.spreads.count {
+                spreadPage(layout.spreads[slot], size: size)
+            } else {
+                chapterEnd
+            }
+        } else if slot < pageCount {
+            singlePage(slot, size: size)
+        } else {
+            chapterEnd
+        }
     }
 
     /// The page-turn animation; Calm motion keeps the plain slide.
