@@ -7,6 +7,8 @@ struct PoyomiApp: App {
     @State private var downloads: DownloadStore
     @State private var checker: UpdateChecker
     @State private var router: AppRouter
+    @State private var history: HistoryStore
+    @State private var lock = AppLock()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -15,6 +17,7 @@ struct PoyomiApp: App {
         let store = LibraryStore(fileName: demo ? "library-demo.json" : "library.json")
         if demo && store.books.isEmpty { store.loadSamples() }
         _library = State(initialValue: store)
+        _history = State(initialValue: HistoryStore(fileName: demo ? "history-demo.json" : "history.json"))
         let sourceManager = SourceManager()
         _sources = State(initialValue: sourceManager)
         let downloadStore = DownloadStore(sources: sourceManager)
@@ -38,11 +41,19 @@ struct PoyomiApp: App {
                 .environment(downloads)
                 .environment(checker)
                 .environment(router)
+                .environment(history)
+                .environment(lock)
+                // The lock's own window covers sheets and the reader too; this covers the first frame before it's up.
+                .overlay { if lock.isLocked { AppLockScreen(lock: lock) } }
                 .preferredColorScheme(.dark)
                 .task { await foregroundCheck() }
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in lock.sceneChanged(to: phase) }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { library.saveNow() }
+            if phase != .active {
+                library.saveNow()
+                history.saveNow()
+            }
             switch phase {
             case .active:
                 Task { await foregroundCheck() }

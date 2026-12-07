@@ -275,6 +275,7 @@ struct LibraryView: View {
 
     private var optionsMenu: some View {
         Menu {
+            Button { router.push(.history) } label: { Label("Reading History", systemImage: "clock.arrow.circlepath") }
             Section("Sort by") {
                 Picker("Sort", selection: Binding(get: { sort }, set: { newValue in withAnimation(Theme.spring) { sort = newValue } })) {
                     ForEach(LibrarySort.allCases) { option in

@@ -26,6 +26,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.lastAutoBackupKey) private var lastBackup: Double = 0
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.openURL) private var openURL
+    @Environment(HistoryStore.self) private var history
     /// Global reader defaults; each change is written back straight away.
     @State private var reader = ReaderSettings.load()
     @State private var confirmResetOverrides = false
@@ -100,6 +101,7 @@ struct SettingsView: View {
         .confirmationDialog("Erase your entire library?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase Everything", role: .destructive) {
                 withAnimation(Theme.spring) { library.eraseEverything() }
+                history.clear()
                 downloads.deleteAll()
             }
         } message: {
@@ -120,6 +122,9 @@ struct SettingsView: View {
     private var settingsSections: some View {
         appearanceSection
             .staggered(0)
+        PrivacySettingsSection()
+            .id("Privacy")
+            .staggered(0)
         readingSection
             .staggered(1)
         librarySection
@@ -139,7 +144,7 @@ struct SettingsView: View {
     /// Pinned chips that jump to each section, so long settings are quick to get around.
     private func jumpBar(_ proxy: ScrollViewProxy) -> some View {
         let targets: [(label: String, symbol: String, section: String)] = [
-            ("Appearance", "paintpalette", "Appearance"), ("Reading", "book", "Reading"), ("Library", "books.vertical", "Library"),
+            ("Appearance", "paintpalette", "Appearance"), ("Privacy", "lock", "Privacy"), ("Reading", "book", "Reading"), ("Library", "books.vertical", "Library"),
             ("Updates", "bell", "Updates"), ("Storage", "internaldrive", "Downloads & storage"),
             ("Sources", "puzzlepiece.extension", "Sources"), ("Backup", "externaldrive", "Data & backup"), ("About", "info.circle", "About"),
         ]

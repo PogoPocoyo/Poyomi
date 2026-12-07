@@ -38,6 +38,7 @@ enum Route: Hashable {
     case settings
     case desk
     case profile
+    case history
 }
 
 struct RootView: View {
@@ -132,6 +133,8 @@ struct RootView: View {
                         .background(AmbientBackground(tint: Theme.mist))
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbarBackground(.hidden, for: .navigationBar)
+                case .history:
+                    HistoryView()
                 }
             }
         }
