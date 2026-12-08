@@ -101,11 +101,14 @@ struct RootView: View {
                 LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 130)
                     .ignoresSafeArea(edges: .bottom)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     .allowsHitTesting(false)
 
+                // The tab bar stays put when the keyboard opens (e.g. filtering the library) instead of riding up on it.
                 CinematicTabBar(tabs: AppTab.visible(showingInsights: insightsTab), selection: $tab,
                                 accent: accent.color, onSearch: { searchRequest = $0 })
                     .padding(.bottom, 6)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { route in
