@@ -135,7 +135,7 @@ struct RootView: View {
                         .toolbarBackground(.hidden, for: .navigationBar)
                 case .profile:
                     InsightsView(asProfile: true)
-                        .background(AmbientBackground(tint: Theme.mist))
+                        .background(Color.black.ignoresSafeArea())
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbarBackground(.hidden, for: .navigationBar)
                 case .history:

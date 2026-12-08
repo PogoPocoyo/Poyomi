@@ -22,8 +22,9 @@ struct InsightsView: View {
         let averageRating = rated.isEmpty ? 0 : Double(rated.reduce(0) { $0 + $1.rating }) / Double(rated.count)
 
         ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            if asProfile { ProfileTop() }
             VStack(alignment: .leading, spacing: 20) {
-                if asProfile { profileHeader }
                 header
                 goalCard(finishedCount: finished.count)
                     .staggered(0)
@@ -55,40 +56,20 @@ struct InsightsView: View {
             .reportsScrollFade()
             .padding(.horizontal, 20)
             .padding(.top, 8)
-            .padding(.bottom, 130)
+            .padding(.bottom, asProfile ? 28 : 130)
+          }
         }
         .scrollIndicators(.hidden)
+        .ignoresSafeArea(edges: asProfile ? .top : [])
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if asProfile { ProfileBottomBar() }
+        }
         .onAppear {
             withAnimation(.spring(response: 0.9, dampingFraction: 0.8).delay(0.25)) { chartRevealed = true }
         }
     }
 
     // MARK: Header
-
-    private var profileHeader: some View {
-        HStack(spacing: 16) {
-            ProfileAvatar(size: 76)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Profile").eyebrow(Theme.amber)
-                Text(library.books.isEmpty ? "Your reading" : "\(library.books.count) titles · \(library.count(.finished)) read")
-                    .font(Theme.ui(14, .semibold))
-                    .foregroundStyle(Theme.secondaryText)
-                if !insightsTab {
-                    Button {
-                        Haptics.select()
-                        withAnimation(Theme.spring) { insightsTab = true }
-                    } label: {
-                        Label("Add Insights to the tab bar", systemImage: "plus.circle.fill")
-                            .font(Theme.ui(13, .bold))
-                            .foregroundStyle(Theme.amber)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .transition(.opacity)
-                }
-            }
-        }
-        .staggered(0)
-    }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
