@@ -13,6 +13,10 @@ final class ReaderModel {
     @ObservationIgnored private(set) var data: [Int: Data] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var priority = 0
+    /// Workers with nothing near the reader to load, parked until the reader moves, a page is retried or the
+    /// chapter closes. Parked rather than polling, so a fully loaded chapter costs nothing while it's read.
+    @ObservationIgnored private var idleWorkers: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var memoryWarning: NSObjectProtocol?
     /// Page files of a downloaded chapter by page index; empty when reading online.
     @ObservationIgnored private var localFiles: [Int: URL] = [:]
     /// The open chapter is read from a download.
@@ -65,6 +69,9 @@ final class ReaderModel {
     func load(source: InstalledSource, manga: SourceManga, chapter: SourceChapter, sources: SourceManager, startPage: Int,
               local: LocalChapter? = nil) {
         task?.cancel()
+        // The previous chapter's parked workers see the cancellation and stop.
+        wakeWorkers()
+        observeMemoryWarnings()
         phase = .loading
         pages = []
         states = []
@@ -107,6 +114,26 @@ final class ReaderModel {
     func focus(_ index: Int) {
         priority = index
         evictFarPages()
+        // New pages may have come into the load window.
+        wakeWorkers()
+    }
+
+    /// Under memory pressure, lets go of every decoded image the views aren't holding and of page bytes outside
+    /// the load window. They come back from the image cache or the download as the reader needs them.
+    private func observeMemoryWarnings() {
+        guard memoryWarning == nil else { return }
+        memoryWarning = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trimForMemoryWarning() }
+        }
+    }
+
+    private func trimForMemoryWarning() {
+        decoded = [:]
+        for index in Array(data.keys) where !ReaderWindow.loads(index, around: priority) {
+            data[index] = nil
+            if states.indices.contains(index), states[index] == .loaded { states[index] = .waiting }
+        }
     }
 
     /// Drops the image bytes of pages far from the reader, so long chapters don't fill memory. Their views drop
@@ -130,9 +157,31 @@ final class ReaderModel {
         guard states.indices.contains(index) else { return }
         // Back in the queue: the chapter's workers pick it up, and stop with the chapter.
         states[index] = .waiting
+        wakeWorkers()
     }
 
-    func cancel() { task?.cancel() }
+    func cancel() {
+        task?.cancel()
+        wakeWorkers()
+        if let memoryWarning { NotificationCenter.default.removeObserver(memoryWarning) }
+        memoryWarning = nil
+    }
+
+    private func wakeWorkers() {
+        guard !idleWorkers.isEmpty else { return }
+        let parked = idleWorkers
+        idleWorkers = []
+        for worker in parked { worker.resume() }
+    }
+
+    /// Parks a worker until `wakeWorkers()`; a cancelled task is woken so it can stop.
+    private func waitForWork() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { idleWorkers.append($0) }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.wakeWorkers() }
+        }
+    }
 
     /// Loads pages with a few concurrent downloads, always picking the waiting page nearest the reader's position
     /// (pages ahead first). Images are fetched by URLSession, so the engine thread stays free for other requests.
@@ -152,7 +201,7 @@ final class ReaderModel {
                 states[next] = .loading
                 await fetch(next, source: source, sources: sources)
             } else {
-                try? await Task.sleep(for: .milliseconds(200))
+                await waitForWork()
             }
         }
     }

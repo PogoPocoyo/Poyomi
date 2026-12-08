@@ -1,4 +1,5 @@
 import CoreImage
+import ImageIO
 import UIKit
 
 /// Stores cover artwork on disk (Application Support/Covers) with an in-memory cache.
@@ -25,8 +26,7 @@ enum CoverStore {
 
     /// Downsamples, writes and caches cover data. Returns nil when the data isn't an image.
     static func save(_ data: Data) -> Saved? {
-        guard let image = UIImage(data: data), image.size.width > 8, image.size.height > 8 else { return nil }
-        let resized = image.downsampled(maxDimension: 900)
+        guard let resized = thumbnail(data, maxDimension: 900), resized.size.width > 8, resized.size.height > 8 else { return nil }
         guard let jpeg = resized.jpegData(compressionQuality: 0.88) else { return nil }
         let name = UUID().uuidString + ".jpg"
         do {
@@ -36,6 +36,24 @@ enum CoverStore {
         }
         remember(resized, named: name)
         return Saved(file: name, tint: resized.vividAverageColor)
+    }
+
+    /// Decodes `data` straight to at most `maxDimension` pixels on its longest side. ImageIO never decodes the full
+    /// image, which for large artwork is much quicker and lighter than decoding it and drawing it smaller.
+    static func thumbnail(_ data: Data, maxDimension: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? Double(maxDimension)
+        let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? Double(maxDimension)
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(Double(maxDimension), max(width, height)),
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     static func image(named name: String) -> UIImage? {
@@ -59,6 +77,8 @@ enum CoverStore {
         }.value
     }
 
+    static let colorContext = CIContext(options: [.workingColorSpace: NSNull()])
+
     private static func remember(_ image: UIImage, named name: String) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         cache.setObject(image, forKey: name as NSString, cost: cost)
@@ -81,19 +101,6 @@ enum CoverStore {
 }
 
 extension UIImage {
-    func downsampled(maxDimension: CGFloat) -> UIImage {
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension else { return self }
-        let scale = maxDimension / longest
-        let target = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            draw(in: CGRect(origin: .zero, size: target))
-        }
-    }
-
     /// Average colour of the artwork, nudged brighter and more saturated so it works as a glow.
     var vividAverageColor: RGB? {
         guard let input = CIImage(image: self) else { return nil }
@@ -101,8 +108,8 @@ extension UIImage {
         guard let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: input, kCIInputExtentKey: extent]),
               let output = filter.outputImage else { return nil }
         var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CIContext(options: [.workingColorSpace: NSNull()])
-        context.render(output, toBitmap: &pixel, rowBytes: 4,
+        // One shared context: making a CIContext is slow, and they're safe to use from any thread.
+        CoverStore.colorContext.render(output, toBitmap: &pixel, rowBytes: 4,
                        bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
         let base = UIColor(red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255,
                            blue: CGFloat(pixel[2]) / 255, alpha: 1)

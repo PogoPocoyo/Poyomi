@@ -87,13 +87,15 @@ struct LibraryView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, 6)
                     filterLens
+                    // Filtered and sorted once per update, not once for every place that shows the result.
+                    let shown = filtered
                     Group {
-                        if filtered.isEmpty {
+                        if shown.isEmpty {
                             noResults
                         } else if gridLayout {
-                            grid
+                            grid(shown)
                         } else {
-                            list
+                            list(shown)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -185,13 +187,17 @@ struct LibraryView: View {
                     || (book.isbn?.contains(trimmed) ?? false)
             }
         }
+        // Keys that walk a book's sessions or chapters are worked out once per book, not on every comparison.
         switch sort {
-        case .recent: result.sort { $0.lastActivity > $1.lastActivity }
+        case .recent:
+            return result.map { ($0, $0.lastActivity) }.sorted { $0.1 > $1.1 }.map(\.0)
         case .title: result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         case .author: result.sort { $0.authorLine.localizedCaseInsensitiveCompare($1.authorLine) == .orderedAscending }
-        case .rating: result.sort { ($0.rating, $0.lastActivity) > ($1.rating, $1.lastActivity) }
+        case .rating:
+            return result.map { ($0, $0.rating, $0.lastActivity) }.sorted { ($0.1, $0.2) > ($1.1, $1.2) }.map(\.0)
         case .progress: result.sort { $0.progress > $1.progress }
-        case .unread: result.sort { ($0.series?.unreadCount ?? 0, $0.lastActivity) > ($1.series?.unreadCount ?? 0, $1.lastActivity) }
+        case .unread:
+            return result.map { ($0, $0.series?.unreadCount ?? 0, $0.lastActivity) }.sorted { ($0.1, $0.2) > ($1.1, $1.2) }.map(\.0)
         }
         return result
     }
@@ -516,9 +522,9 @@ struct LibraryView: View {
 
     // MARK: Content
 
-    private var grid: some View {
+    private func grid(_ books: [Book]) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns), spacing: 26) {
-            ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
+            ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
                 NavigationLink(value: Route.book(book.id)) {
                     BookTile(book: book, zoom: zoom)
                 }
@@ -535,12 +541,12 @@ struct LibraryView: View {
                 }
             }
         }
-        .animation(.spring(response: 0.5, dampingFraction: 0.8), value: filtered.map(\.id))
+        .animation(.spring(response: 0.5, dampingFraction: 0.8), value: books.map(\.id))
     }
 
-    private var list: some View {
+    private func list(_ books: [Book]) -> some View {
         LazyVStack(spacing: 12) {
-            ForEach(Array(filtered.enumerated()), id: \.element.id) { index, book in
+            ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
                 NavigationLink(value: Route.book(book.id)) {
                     BookRow(book: book, zoom: zoom)
                 }
@@ -556,7 +562,7 @@ struct LibraryView: View {
                 }
             }
         }
-        .animation(.spring(response: 0.5, dampingFraction: 0.82), value: filtered.map(\.id))
+        .animation(.spring(response: 0.5, dampingFraction: 0.82), value: books.map(\.id))
     }
 
     @ViewBuilder
