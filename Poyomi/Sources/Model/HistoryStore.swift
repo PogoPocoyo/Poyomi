@@ -58,6 +58,10 @@ final class HistoryStore {
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let fileURL: URL
+    /// Writes run one after another and an overtaken one is skipped, so an older list (say, from just before
+    /// "Clear History") can never land on top of a newer one.
+    @ObservationIgnored private let saveCounter = SaveCounter()
+    @ObservationIgnored private let saveQueue = DispatchQueue(label: "Poyomi.HistoryStore.save", qos: .utility)
 
     init(fileName: String = "history.json") {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -92,21 +96,26 @@ final class HistoryStore {
 
     func saveNow() {
         saveTask?.cancel()
-        if let data = try? JSONEncoder.poyomi.encode(entries) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
+        write(entries, wait: true)
     }
 
     private func scheduleSave() {
         saveTask?.cancel()
-        let snapshot = entries
-        let url = fileURL
-        saveTask = Task.detached(priority: .utility) {
+        saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled else { return }
-            if let data = try? JSONEncoder.poyomi.encode(snapshot) {
-                try? data.write(to: url, options: .atomic)
-            }
+            guard !Task.isCancelled, let self else { return }
+            self.write(self.entries, wait: false)
         }
+    }
+
+    private func write(_ snapshot: [HistoryEntry], wait: Bool) {
+        let generation = saveCounter.next()
+        let counter = saveCounter
+        let url = fileURL
+        let work = {
+            guard counter.isLatest(generation) else { return }
+            if let data = try? JSONEncoder.poyomi.encode(snapshot) { try? data.write(to: url, options: .atomic) }
+        }
+        if wait { saveQueue.sync(execute: work) } else { saveQueue.async(execute: work) }
     }
 }

@@ -386,7 +386,12 @@ struct SeriesLink: Codable, Hashable {
 
     /// Unread count: exact when the chapter list is stored, estimated from counts otherwise.
     var unreadCount: Int {
-        if chapters != nil { return unreadChapters.count }
+        if let chapters {
+            // Counted without putting the list in reading order: tiles and the unread sort ask for this often.
+            guard !readChapters.isEmpty else { return chapters.count }
+            let read = Set(readChapters)
+            return chapters.reduce(0) { read.contains($1.key) ? $0 : $0 + 1 }
+        }
         return max(0, chapterCount - readChapters.count)
     }
 

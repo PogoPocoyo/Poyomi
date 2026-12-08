@@ -114,7 +114,8 @@ final class LibraryStore {
     func book(_ id: UUID) -> Book? { books.first { $0.id == id } }
 
     var reading: [Book] {
-        books.filter { $0.status == .reading }.sorted { $0.lastActivity > $1.lastActivity }
+        // Each book's last activity walks its sessions, so it's worked out once per book rather than per comparison.
+        books.filter { $0.status == .reading }.map { ($0, $0.lastActivity) }.sorted { $0.1 > $1.1 }.map(\.0)
     }
 
     var upNext: [Book] {
@@ -472,13 +473,22 @@ final class LibraryStore {
     }
 
     func recentActivity(days: Int = 7) -> [DayActivity] {
+        let calendar = self.calendar
         let today = calendar.startOfDay(for: Date())
-        let all = books.flatMap(\.sessions)
+        guard let first = calendar.date(byAdding: .day, value: -(days - 1), to: today) else { return [] }
+        // One pass over every session, totalled by day, instead of one pass per day.
+        var totals: [Date: (pages: Int, duration: TimeInterval)] = [:]
+        for book in books {
+            for session in book.sessions where session.date >= first {
+                let day = calendar.startOfDay(for: session.date)
+                totals[day, default: (0, 0)].pages += session.pages
+                totals[day, default: (0, 0)].duration += session.duration
+            }
+        }
         return (0..<days).reversed().compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            let matching = all.filter { calendar.isDate($0.date, inSameDayAs: day) }
-            return DayActivity(date: day, pages: matching.reduce(0) { $0 + $1.pages },
-                               minutes: Int(matching.reduce(0) { $0 + $1.duration } / 60))
+            let total = totals[day] ?? (0, 0)
+            return DayActivity(date: day, pages: total.pages, minutes: Int(total.duration / 60))
         }
     }
 
@@ -589,8 +599,8 @@ extension JSONDecoder {
     }
 }
 
-/// Numbers library saves, so the save queue can skip a write that a newer one has overtaken.
-private final class SaveCounter: @unchecked Sendable {
+/// Numbers saves, so a save queue can skip a write that a newer one has overtaken.
+final class SaveCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var latest = 0
 

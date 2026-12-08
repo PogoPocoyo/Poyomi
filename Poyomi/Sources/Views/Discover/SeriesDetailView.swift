@@ -255,10 +255,23 @@ struct SeriesDetailView: View {
             withAnimation(.easeOut(duration: 0.6)) { backdrop = image }
         }
         if banner == nil, let url = await BannerStore.bannerURL(for: current.title),
-           let data = try? await URLSession.shared.data(from: url).0 {
+           let data = await Self.bannerData(url) {
             let image = await Task.detached { SourceImageCache.downsample(data, maxWidth: 1400) }.value
             withAnimation(.easeOut(duration: 0.6)) { banner = image }
         }
+    }
+
+    /// The banner's bytes, kept in the image cache so reopening a series doesn't download it again.
+    private static func bannerData(_ url: URL) async -> Data? {
+        let key = "banner|" + url.absoluteString
+        if let cached = await Task.detached(priority: .userInitiated, operation: { SourceImageCache.data(for: key) }).value {
+            return cached
+        }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+              SourceManager.isImage(data) else { return nil }
+        Task.detached(priority: .utility) { SourceImageCache.store(data, for: key) }
+        return data
     }
 
     // MARK: Hero

@@ -91,7 +91,12 @@ struct RootView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onPreferenceChange(HighlightedBookTintKey.self) { highlightedTint = $0 }
-                .onPreferenceChange(ScrollFadeOffsetKey.self) { scrollFade.offset = $0 }
+                .onPreferenceChange(ScrollFadeOffsetKey.self) { offset in
+                    // The gradient is fully faded past its fade distance, so deeper scrolling changes nothing:
+                    // clamped and only stored on a change, it stops redrawing the background on every frame.
+                    let clamped = min(max(0, offset), ScrollFade.maxOffset)
+                    if scrollFade.offset != clamped { scrollFade.offset = clamped }
+                }
 
                 LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 130)

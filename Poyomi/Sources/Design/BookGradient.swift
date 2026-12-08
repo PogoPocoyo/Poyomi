@@ -7,6 +7,8 @@ import UIKit
 @Observable
 final class ScrollFade {
     var offset: CGFloat = 0
+    /// Offsets past this look the same (the background has faded out), so they're stored as this.
+    static let maxOffset: CGFloat = 240
 }
 
 /// The main tabs' background: a slowly drifting gradient at the top, coloured from the highlighted book, that fades

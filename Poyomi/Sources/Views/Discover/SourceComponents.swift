@@ -10,7 +10,17 @@ struct SourceCoverView: View {
     var shadow = true
 
     @Environment(SourceManager.self) private var sources
-    @State private var image: UIImage?
+    /// Loaded for the cover address it was loaded for, so a reused view never shows another series' cover.
+    @State private var loaded: (url: String, image: UIImage)?
+
+    /// The cover from memory straight away when it's there, so a grid scrolled back over doesn't flash its placeholders.
+    private var image: UIImage? {
+        guard let url = manga.cover, !url.isEmpty else { return nil }
+        if let loaded, loaded.url == url { return loaded.image }
+        return SourceImageCache.cachedImage(Self.cacheKey(url))
+    }
+
+    static func cacheKey(_ url: String) -> String { "thumb|" + url }
 
     var body: some View {
         Rectangle()
@@ -39,16 +49,17 @@ struct SourceCoverView: View {
 
     private func load() async {
         guard let url = manga.cover, !url.isEmpty else { return }
-        let key = "thumb|" + url
+        let key = Self.cacheKey(url)
         if let cached = SourceImageCache.cachedImage(key) {
-            image = cached
+            // Held in state too, so the cover stays if the shared cache lets it go.
+            if loaded?.image !== cached { loaded = (url, cached) }
             return
         }
         guard let data = await sources.coverData(sourceKey, url: url), !Task.isCancelled else { return }
         let decoded = await Task.detached(priority: .userInitiated) { SourceImageCache.downsample(data, maxWidth: 480) }.value
-        guard let decoded else { return }
+        guard let decoded, !Task.isCancelled else { return }
         SourceImageCache.remember(decoded, key)
-        withAnimation(.easeOut(duration: 0.35)) { image = decoded }
+        withAnimation(.easeOut(duration: 0.35)) { loaded = (url, decoded) }
     }
 }
 
