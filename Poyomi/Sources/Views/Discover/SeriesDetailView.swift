@@ -337,6 +337,7 @@ struct SeriesDetailView: View {
         let size = Self.avatarSize
         return heroCover
             .frame(width: size)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(width: size, height: size)
             .clipShape(Circle())
             .padding(4)
@@ -611,6 +612,7 @@ struct SeriesDetailView: View {
         let size = Self.galleryCard
         return heroCover
             .frame(width: size.width)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(width: size.width, height: size.height)
             .overlay(alignment: .bottom) {
                 LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)

@@ -106,6 +106,7 @@ struct ProfileTop: View {
                 GeometryReader { proxy in
                     CoverView(book: featured, cornerRadius: 0, shadow: false)
                         .frame(width: proxy.size.width)
+                        .fixedSize(horizontal: false, vertical: true)
                         .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                 }
                 .clipped()
@@ -217,6 +218,7 @@ struct ProfileTop: View {
         return CoverView(book: book, cornerRadius: 0, shadow: false)
             .zoomSource(book.id, in: zoom)
             .frame(width: 176)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(width: 176, height: 216)
             .overlay(alignment: .bottom) {
                 LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
@@ -263,6 +265,7 @@ struct ProfileTop: View {
                         HStack(spacing: 12) {
                             SourceCoverView(sourceKey: entry.sourceKey, manga: entry.manga, cornerRadius: 22, shadow: false)
                                 .frame(width: 40)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .frame(width: 40, height: 40)
                                 .clipShape(Circle())
                             VStack(alignment: .leading, spacing: 2) {
