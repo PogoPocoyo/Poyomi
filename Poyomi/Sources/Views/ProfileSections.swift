@@ -102,12 +102,13 @@ struct ProfileTop: View {
         ZStack {
             LinearGradient(colors: [featured?.tint ?? Theme.amber, Color.black], startPoint: .top, endPoint: .bottom)
             if let featured, featured.coverFile != nil {
-                Color.clear
-                    .overlay {
-                        CoverView(book: featured, cornerRadius: 0, shadow: false)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .clipped()
+                // The cover is sized to the banner's width so it fills it edge to edge, then cropped to its middle.
+                GeometryReader { proxy in
+                    CoverView(book: featured, cornerRadius: 0, shadow: false)
+                        .frame(width: proxy.size.width)
+                        .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                }
+                .clipped()
             }
             // Keeps the status bar and toolbar buttons readable over bright art.
             LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .center)
