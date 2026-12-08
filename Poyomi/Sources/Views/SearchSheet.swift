@@ -4,6 +4,8 @@ import SwiftUI
 struct SearchRequest: Identifiable, Equatable {
     let id = UUID()
     var query = ""
+    /// Tags to narrow the search to, e.g. a genre tapped on a series page.
+    var tags: [String] = []
     /// Puts the cursor in the field, for the tab bar button. Off when a query is prefilled, so results stay visible.
     var focus = true
 }
@@ -25,6 +27,7 @@ struct SearchSheet: View {
         self.request = request
         self.onOpen = onOpen
         _query = State(initialValue: request.query)
+        _model = State(initialValue: GlobalSearchModel(tags: TagSelection(included: request.tags)))
     }
 
     var body: some View {
@@ -63,7 +66,7 @@ struct SearchSheet: View {
 
     /// The keyboard comes up once the sheet has settled; straight away when motion is reduced (nothing is moving).
     private func focusIfWanted() {
-        guard request.focus, query.isEmpty else { return }
+        guard request.focus, query.isEmpty, request.tags.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.35)) { searchFocused = true }
     }
 }

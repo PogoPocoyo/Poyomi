@@ -353,6 +353,21 @@ final class SourceManager {
         try await browse(source, plan: .search(query), page: page)
     }
 
+    /// A search narrowed by filter values (e.g. tags from `SourceTags.values`). No filters is a plain search.
+    func search(_ source: InstalledSource, query: String, filters: [JSONValue], page: Int) async throws -> MangaPageResult {
+        guard !filters.isEmpty else { return try await search(source, query: query, page: page) }
+        let reply = try await perform(source, "search", ["query": query, "page": page, "filters": SourceEngine.jsonObject(filters)],
+                                      as: MangaPageResult.self, detail: "query=\(query.isEmpty ? "<tags>" : query) tags page=\(page)")
+        if reply.value.entries.isEmpty, let challenge = reply.challenge { throw SourceError.challenge(challenge) }
+        return reply.value
+    }
+
+    /// The source's genre filters, for searching by tag. Empty when it has none or its metadata can't be loaded.
+    func tagFilters(for source: InstalledSource) async -> [TagFilter] {
+        guard let metadata = try? await metadata(for: source) else { return [] }
+        return SourceTags.filters(from: metadata.filters ?? [])
+    }
+
     func cachedDetails(_ source: String, _ manga: SourceManga) -> SourceManga? {
         detailsCache[source + "|" + manga.key]
     }

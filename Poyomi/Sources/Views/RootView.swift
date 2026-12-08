@@ -250,7 +250,10 @@ struct RootView: View {
         // The next argument is the query unless it's another flag.
         let next = LaunchOptions.value(after: "-PoyomiSearchSheet")
         let query = next.flatMap { $0.hasPrefix("-") ? nil : $0 } ?? ""
-        return SearchRequest(query: query, focus: query.isEmpty)
+        // `-PoyomiSearchTags "Romance,Comedy"`: narrows the sheet's search to tags.
+        let tags = (LaunchOptions.value(after: "-PoyomiSearchTags") ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return SearchRequest(query: query, tags: tags, focus: query.isEmpty && tags.isEmpty)
     }
 
     /// Used by CI screenshots: installs a source from the default repositories and optionally opens a series.

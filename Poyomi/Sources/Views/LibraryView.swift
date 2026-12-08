@@ -48,6 +48,8 @@ struct LibraryView: View {
     @AppStorage(AppSettings.librarySortKey) private var sort: LibrarySort = .recent
     @AppStorage(AppSettings.libraryGridKey) private var gridLayout = true
     @State private var query = ""
+    /// Tags (book subjects, or a series' genres) every shown book must have, picked under the filter field.
+    @State private var tags: [String] = []
     @State private var searching = false
     @FocusState private var searchFocused: Bool
     @State private var showNewShelf = false
@@ -71,12 +73,17 @@ struct LibraryView: View {
                         .padding(.horizontal, 20)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.95, anchor: .top)),
                                                 removal: .opacity.combined(with: .scale(scale: 0.95, anchor: .top))))
+                    let options = tagOptions
+                    if !options.isEmpty {
+                        tagRow(options)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
                 if library.books.isEmpty {
                     emptyLibrary
                         .padding(.horizontal, 20)
                 } else {
-                    if filter == .all && query.isEmpty && !continueBooks.isEmpty {
+                    if filter == .all && query.isEmpty && tags.isEmpty && !continueBooks.isEmpty {
                         continueFlow
                             .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.9)),
                                                     removal: .opacity.combined(with: .scale(scale: 0.9)).combined(with: .offset(y: -30))))
@@ -107,7 +114,7 @@ struct LibraryView: View {
             .animation(.spring(response: 0.55, dampingFraction: 0.82), value: filter)
         }
         .scrollIndicators(.hidden)
-        .highlightsBook(filter == .all && query.isEmpty ? focusedFlowBook : nil)
+        .highlightsBook(filter == .all && query.isEmpty && tags.isEmpty ? focusedFlowBook : nil)
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) { ConfettiBurst(trigger: confettiTrigger).padding(.top, 300) }
         .task {
@@ -187,6 +194,13 @@ struct LibraryView: View {
                     || (book.isbn?.contains(trimmed) ?? false)
             }
         }
+        if !tags.isEmpty {
+            let wanted = tags.map(SourceTags.normalize)
+            result = result.filter { book in
+                let keys = Set(book.subjects.map(SourceTags.normalize))
+                return wanted.allSatisfy(keys.contains)
+            }
+        }
         // Keys that walk a book's sessions or chapters are worked out once per book, not on every comparison.
         switch sort {
         case .recent:
@@ -222,7 +236,10 @@ struct LibraryView: View {
                 CircleIconButton(symbol: searching ? "xmark" : "text.magnifyingglass") {
                     withAnimation(Theme.spring) {
                         searching.toggle()
-                        if !searching { query = "" }
+                        if !searching {
+                            query = ""
+                            tags = []
+                        }
                     }
                     searchFocused = searching
                 }
@@ -319,7 +336,7 @@ struct LibraryView: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.tertiaryText)
-            TextField("Title, author, subject or ISBN", text: $query)
+            TextField("Title, author, tag or ISBN", text: $query)
                 .font(Theme.ui(16))
                 .focused($searchFocused)
                 .submitLabel(.search)
@@ -335,6 +352,55 @@ struct LibraryView: View {
         .frame(height: 50)
         .glassBackground(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .animation(.snappy, value: query.isEmpty)
+    }
+
+    /// The library's tags, most used first: the chosen ones, then up to 24 more.
+    private var tagOptions: [String] {
+        var counts: [String: (name: String, count: Int)] = [:]
+        for book in library.books {
+            for subject in Set(book.subjects) {
+                let key = SourceTags.normalize(subject)
+                guard !key.isEmpty else { continue }
+                counts[key, default: (name: subject, count: 0)].count += 1
+            }
+        }
+        let chosen = Set(tags.map(SourceTags.normalize))
+        let rest = counts.filter { !chosen.contains($0.key) }.values
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            .prefix(24)
+            .map { $0.name }
+        return tags + rest
+    }
+
+    /// Tap a tag to show only books that have it; tap more to narrow further.
+    private func tagRow(_ options: [String]) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(options, id: \.self) { tag in
+                    let chosen = tags.contains(tag)
+                    Button {
+                        Haptics.select()
+                        withAnimation(Theme.spring) {
+                            if chosen { tags.removeAll { $0 == tag } } else { tags.append(tag) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if chosen { Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)) }
+                            Text(tag).font(Theme.ui(13, .medium)).lineLimit(1)
+                        }
+                        .tagStyle(chosen ? .included : .off, tint: Theme.amber)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.9))
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                    .accessibilityHint(chosen ? "Stops filtering by this tag" : "Shows only books with this tag")
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.top, -10)
     }
 
     // MARK: Continue cover-flow
@@ -596,14 +662,15 @@ struct LibraryView: View {
 
     private var noResults: some View {
         VStack(spacing: 12) {
-            Image(systemName: query.isEmpty ? "tray" : "text.magnifyingglass")
+            let searchingAny = !query.isEmpty || !tags.isEmpty
+            Image(systemName: searchingAny ? "text.magnifyingglass" : "tray")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(Theme.tertiaryText)
                 .symbolEffect(.pulse)
-            Text(query.isEmpty ? "Nothing here yet" : "No matches for “\(query)”")
+            Text(!query.isEmpty ? "No matches for “\(query)”" : !tags.isEmpty ? "No books with these tags" : "Nothing here yet")
                 .font(Theme.display(20))
                 .foregroundStyle(Theme.paper)
-            Text(query.isEmpty ? "Titles you add to this view will appear here." : "Try another title, author or subject.")
+            Text(searchingAny ? (tags.isEmpty ? "Try another title, author or subject." : "Try fewer tags.") : "Titles you add to this view will appear here.")
                 .font(Theme.ui(14))
                 .foregroundStyle(Theme.secondaryText)
         }

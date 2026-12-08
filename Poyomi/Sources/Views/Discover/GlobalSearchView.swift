@@ -9,8 +9,9 @@ struct GlobalSearchView: View {
     @State private var didAppear = false
     @FocusState private var searchFocused: Bool
 
-    init(query: String) {
+    init(query: String, tags: [String] = []) {
         _query = State(initialValue: query)
+        _model = State(initialValue: GlobalSearchModel(tags: TagSelection(included: tags)))
     }
 
     var body: some View {
@@ -63,14 +64,26 @@ struct GlobalSearchResults: View {
     @State private var showManager = false
     /// A row found on several sources whose source picker is open.
     @State private var picking: MergedResult?
+    @State private var showTags = false
 
     private var searched: [InstalledSource] { model.searchedSources(sources) }
 
-    private var isIdle: Bool { model.query.isEmpty }
+    private var isIdle: Bool { model.isIdle }
 
     var body: some View {
         // A stable container, so appearing and disappearing track the screen rather than each state's branch.
-        VStack(alignment: .leading, spacing: 0) { content }
+        VStack(alignment: .leading, spacing: 0) {
+            if !searched.isEmpty {
+                TagBar(selection: model.tags, tint: Theme.amber, onPick: { showTags = true }, onRemove: { tag in
+                    var next = model.tags
+                    next.remove(tag)
+                    model.setTags(next, text: query, sources: sources)
+                })
+                .padding(.top, -8)
+                .padding(.bottom, 10)
+            }
+            content
+        }
             .animation(reduceMotion ? Theme.fade : .spring(response: 0.45, dampingFraction: 0.85), value: isIdle)
             .onAppear {
                 // Also resumes the sources interrupted when a page was pushed on top.
@@ -83,6 +96,14 @@ struct GlobalSearchResults: View {
                 SourceWebsiteView(url: item.url)
             }
             .sheet(isPresented: $showManager) { SourceManagerView() }
+            .sheet(isPresented: $showTags) {
+                TagPickerSheet(options: model.tagCatalog, selection: model.tags, isLoading: !model.tagCatalogLoaded,
+                               subtitle: tagPickerSubtitle) { selection in
+                    model.setTags(selection, text: query, sources: sources)
+                }
+            }
+            // Again whenever the searched sources change (one installed, removed or hidden).
+            .task(id: searched.map(\.key)) { await model.loadTagCatalog(sources: sources) }
             .confirmationDialog(picking?.title ?? "",
                                 isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
                                 titleVisibility: .visible, presenting: picking) { result in
@@ -159,13 +180,17 @@ struct GlobalSearchResults: View {
                 suggestionSection
                     .staggered(0)
             } else {
-                Text("Type a title to search every source at once.")
+                Text("Type a title or pick tags to search every source at once.")
                     .font(Theme.ui(15))
                     .foregroundStyle(Theme.secondaryText)
                     .staggered(0)
             }
+            if !model.tagCatalog.isEmpty {
+                tagSection
+                    .staggered(1)
+            }
             sourcesFooter
-                .staggered(1)
+                .staggered(2)
         }
     }
 
@@ -221,6 +246,42 @@ struct GlobalSearchResults: View {
         }
     }
 
+    /// The most widely offered tags; one tap searches every source for titles with that tag.
+    private var tagSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Browse by tag").sectionTitle()
+                Spacer()
+                Button("All tags") {
+                    Haptics.tap()
+                    showTags = true
+                }
+                .font(Theme.ui(13, .semibold))
+                .foregroundStyle(Theme.amber)
+                .frame(minHeight: 44)
+            }
+            FlowLayout(spacing: 8) {
+                ForEach(model.tagCatalog.prefix(12)) { option in
+                    Button {
+                        Haptics.select()
+                        model.setTags(TagSelection(included: [option.name]), text: query, sources: sources)
+                    } label: {
+                        TagChip(text: option.name, symbol: GenreSymbol.symbol(for: option.name), tint: Theme.paper)
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .accessibilityHint("Searches every source for titles with this tag")
+                }
+            }
+        }
+    }
+
+    private var tagPickerSubtitle: String? {
+        let names = searched.map(\.name)
+        guard !names.isEmpty else { return nil }
+        let lead = model.tagCatalog.contains(where: \.canExclude) ? "Tap to include, hold to leave out. " : ""
+        return lead + "From \(names.count == 1 ? names[0] : "\(names.count) sources")."
+    }
+
     private var sourcesFooter: some View {
         HStack(spacing: 8) {
             HStack(spacing: -5) {
@@ -256,6 +317,8 @@ struct GlobalSearchResults: View {
 
     private var emptySources: [InstalledSource] { searched.filter { model.states[$0.key] == .empty } }
 
+    private var unsupportedSources: [InstalledSource] { searched.filter { model.states[$0.key] == .unsupported } }
+
     @ViewBuilder
     private var results: some View {
         let rows = merged
@@ -280,6 +343,15 @@ struct GlobalSearchResults: View {
                 }
                 ForEach(problems) { source in
                     problemCard(source)
+                        .transition(.opacity)
+                }
+                let unsupported = unsupportedSources
+                if !unsupported.isEmpty {
+                    Label("\(names(unsupported)) can’t search by \(model.tags.count == 1 ? "this tag" : "these tags")",
+                          systemImage: "tag.slash")
+                        .font(Theme.ui(13))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .frame(maxWidth: .infinity, alignment: rows.isEmpty ? .center : .leading)
                         .transition(.opacity)
                 }
                 if !empty.isEmpty {
@@ -335,7 +407,7 @@ struct GlobalSearchResults: View {
             Text("Nothing found")
                 .font(Theme.display(20, .semibold))
                 .foregroundStyle(Theme.paper)
-            Text("Try another title or check your sources.")
+            Text(model.tags.isEmpty ? "Try another title or check your sources." : "Try fewer tags, or another title.")
                 .font(Theme.ui(15))
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
