@@ -241,7 +241,7 @@ struct MigrationView: View {
                     placeholderRow
                 case .results(let entries):
                     resultsRow(source, entries: ranked(entries))
-                case .empty:
+                case .empty, .unsupported:
                     EmptyView()
                 case .failed(let text):
                     problem(text, symbol: "exclamationmark.triangle", source: source, site: nil)
@@ -263,7 +263,7 @@ struct MigrationView: View {
                 .font(Theme.ui(13, .bold))
                 .foregroundStyle(Theme.secondaryText)
                 .monospacedDigit()
-        case .empty:
+        case .empty, .unsupported:
             Text("No results")
                 .font(Theme.ui(13, .medium))
                 .foregroundStyle(Theme.tertiaryText)
