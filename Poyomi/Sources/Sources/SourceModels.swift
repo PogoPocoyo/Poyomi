@@ -167,6 +167,8 @@ struct SourceMetadata: Decodable {
     var listings: [SourceListing]?
     var capabilities: SourceCapabilities?
     var baseUrl: String?
+    /// The source's search filters (filters.json plus dynamic ones), kept as raw JSON: Poyomi only reads the genre ones.
+    var filters: [JSONValue]?
 
     var baseURL: String? { baseUrl ?? info?.url ?? info?.urls?.first }
 }

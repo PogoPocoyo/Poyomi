@@ -50,6 +50,8 @@ shot 16-global-search 60 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource mu
 shot 17-settings 5 -PoyomiDemo -PoyomiOpenSettings
 # The tab bar's search sheet searching every installed source (MangaDex installed above); one row per title.
 shot 18-search-sheet 60 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet "frieren"
+# Searching by tag: every installed source's genre filter, merged into one list of titles with the tag.
+shot 19-tag-search 60 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet -PoyomiSearchTags "Romance"
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
 if [ -n "${RECORD_VIDEO:-}" ]; then

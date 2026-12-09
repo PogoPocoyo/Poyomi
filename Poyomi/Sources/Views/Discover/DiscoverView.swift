@@ -23,6 +23,9 @@ struct DiscoverView: View {
     @State private var generation = 0
     @State private var showManager = false
     @State private var websiteURL: URL?
+    /// Genre filters per source key, for the Tags button beside the search field.
+    @State private var tagFilters: [String: [TagFilter]] = [:]
+    @State private var showTags = false
     @FocusState private var searchFocused: Bool
     @Namespace private var sourcePill
     @Namespace private var listingPill
@@ -54,8 +57,16 @@ struct DiscoverView: View {
                         .padding(.horizontal, 20)
                 } else {
                     sourcePicker
-                    searchField
-                        .padding(.horizontal, 20)
+                    HStack(spacing: 10) {
+                        searchField
+                        if let source, let filters = tagFilters[source.key], !filters.isEmpty {
+                            CircleIconButton(symbol: "tag", size: 52) { showTags = true }
+                                .accessibilityLabel("Browse \(source.name) by tag")
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .animation(.snappy, value: source.flatMap { tagFilters[$0.key]?.isEmpty == false } ?? false)
                     if !trimmedQuery.isEmpty && GlobalSearchModel.eligibleSources(sources).count > 1 {
                         searchAllRow
                             .padding(.horizontal, 20)
@@ -75,6 +86,22 @@ struct DiscoverView: View {
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await reload(refresh: true) }
         .task(id: context) { await reload() }
+        .task(id: source?.key) {
+            guard let source, tagFilters[source.key] == nil else { return }
+            let filters = await sources.tagFilters(for: source)
+            tagFilters[source.key] = filters
+        }
+        .sheet(isPresented: $showTags) {
+            if let source {
+                let filters = tagFilters[source.key] ?? []
+                TagPickerSheet(options: SourceTags.catalog([filters]), selection: TagSelection(),
+                               title: "Browse by tag",
+                               subtitle: filters.contains(where: \.canExclude) ? "\(source.name). Tap to include, hold to leave out."
+                                   : "Titles on \(source.name) with every tag you pick.") { selection in
+                    openTagResults(selection, source: source, filters: filters)
+                }
+            }
+        }
         .sheet(isPresented: $showManager) { SourceManagerView() }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
             SourceWebsiteView(url: item.url)
@@ -194,6 +221,15 @@ struct DiscoverView: View {
                     focus: $searchFocused, showsClear: !submittedQuery.isEmpty,
                     onSubmit: { submittedQuery = query.trimmingCharacters(in: .whitespaces) },
                     onClear: { withAnimation(.snappy) { submittedQuery = "" } })
+    }
+
+    /// Shows the source's titles with the picked tags, as a pushed grid like a home page's filter shortcut.
+    private func openTagResults(_ selection: TagSelection, source: InstalledSource, filters: [TagFilter]) {
+        guard !selection.isEmpty, let values = SourceTags.values(for: selection, in: filters) else { return }
+        // After the sheet has gone, so the push isn't dropped.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            router.push(.sourceResults(SourceResultsRoute(sourceKey: source.key, title: selection.summary, kind: .filters(values))))
+        }
     }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }

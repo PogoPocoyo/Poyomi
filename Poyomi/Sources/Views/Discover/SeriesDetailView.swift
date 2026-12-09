@@ -353,15 +353,23 @@ struct SeriesDetailView: View {
         if !genres.isEmpty {
             HStack(spacing: 14) {
                 ForEach(genres, id: \.self) { genre in
-                    Label {
-                        Text(genre).lineLimit(1)
-                    } icon: {
-                        Image(systemName: GenreSymbol.symbol(for: genre))
-                            .font(.system(size: 13, weight: .semibold))
+                    Button { searchTag(genre) } label: {
+                        Label {
+                            Text(genre).lineLimit(1)
+                        } icon: {
+                            Image(systemName: GenreSymbol.symbol(for: genre))
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .labelStyle(GenreLabelStyle())
+                        .font(Theme.ui(14, .semibold))
+                        .foregroundStyle(Theme.paper)
+                        // A taller tap area without moving the hero's layout.
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, -12)
                     }
-                    .labelStyle(GenreLabelStyle())
-                    .font(Theme.ui(14, .semibold))
-                    .foregroundStyle(Theme.paper)
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .accessibilityHint("Searches your sources for this tag")
                 }
             }
             .shadow(color: .black.opacity(0.6), radius: 6)
@@ -768,10 +776,20 @@ struct SeriesDetailView: View {
 
     private func tagsCard(_ tags: [String]) -> some View {
         FlowLayout(spacing: 8) {
-            ForEach(tags, id: \.self) { TagChip(text: $0, tint: tint) }
+            ForEach(tags, id: \.self) { tag in
+                Button { searchTag(tag) } label: { TagChip(text: tag, tint: tint) }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .accessibilityHint("Searches your sources for this tag")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .staggered(4)
+    }
+
+    /// A tapped genre opens search narrowed to it, across every source.
+    private func searchTag(_ tag: String) {
+        Haptics.select()
+        router.openSearch(SearchRequest(tags: [tag], focus: false))
     }
 
     // MARK: Chapters
