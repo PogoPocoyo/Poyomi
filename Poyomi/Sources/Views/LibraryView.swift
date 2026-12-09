@@ -47,6 +47,7 @@ struct LibraryView: View {
     @State private var filter: LibraryFilter = .all
     @AppStorage(AppSettings.librarySortKey) private var sort: LibrarySort = .recent
     @AppStorage(AppSettings.libraryGridKey) private var gridLayout = true
+    @AppStorage(AppSettings.incognitoKey) private var incognito = false
     @State private var query = ""
     @State private var searching = false
     @FocusState private var searchFocused: Bool
@@ -216,8 +217,12 @@ struct LibraryView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                Text(greeting).eyebrow(Theme.amber)
+                // While incognito is on the greeting says so, so the state is visible from the home screen.
+                Text(incognito ? "Incognito on" : greeting)
+                    .eyebrow(Theme.amber)
+                    .contentTransition(.opacity)
                 Spacer()
+                incognitoButton
                 // Not a plain magnifying glass: the tab bar's search looks in sources, this one filters your books.
                 CircleIconButton(symbol: searching ? "xmark" : "text.magnifyingglass") {
                     withAnimation(Theme.spring) {
@@ -253,6 +258,34 @@ struct LibraryView: View {
         }
     }
 
+    /// One tap turns incognito on or off: while on, the reader saves no history or progress. Lit in the accent
+    /// colour while on, so it's clear at a glance.
+    private var incognitoButton: some View {
+        Button {
+            Haptics.select()
+            withAnimation(Theme.spring) { incognito.toggle() }
+        } label: {
+            Image(systemName: "eyeglasses")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(incognito ? Color.black : Theme.paper)
+                .frame(width: 44, height: 44)
+                .background {
+                    if incognito {
+                        Circle().fill(Theme.amber)
+                            .shadow(color: Theme.amber.opacity(0.6), radius: 8)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .glassBackground(Circle())
+                .contentShape(Circle())
+                .symbolEffect(.bounce, value: incognito)
+        }
+        .buttonStyle(PressableStyle(scale: 0.88))
+        .accessibilityLabel("Incognito mode")
+        .accessibilityValue(incognito ? "On" : "Off")
+        .accessibilityHint("While on, nothing you read is saved to History or your progress")
+    }
+
     /// Opens the new-chapters feed; the dot means some entries haven't been looked at.
     private var updatesButton: some View {
         let unseen = library.unseenUpdateCount
@@ -281,6 +314,9 @@ struct LibraryView: View {
 
     private var optionsMenu: some View {
         Menu {
+            Toggle(isOn: Binding(get: { incognito }, set: { on in withAnimation(Theme.spring) { incognito = on } })) {
+                Label("Incognito Mode", systemImage: "eyeglasses")
+            }
             Button { router.push(.history) } label: { Label("Reading History", systemImage: "clock.arrow.circlepath") }
             Section("Sort by") {
                 Picker("Sort", selection: Binding(get: { sort }, set: { newValue in withAnimation(Theme.spring) { sort = newValue } })) {
