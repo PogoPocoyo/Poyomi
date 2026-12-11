@@ -238,6 +238,8 @@ struct BrowseContext: Hashable {
     var sourceKey: String
     var listingID: String?
     var query: String
+    /// The source's own tags the results are narrowed to, alongside any typed query.
+    var tags = TagSelection()
 }
 
 struct EngineImage: Decodable {

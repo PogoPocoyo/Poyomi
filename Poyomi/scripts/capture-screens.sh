@@ -52,6 +52,10 @@ shot 17-settings 5 -PoyomiDemo -PoyomiOpenSettings
 shot 18-search-sheet 60 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet "frieren"
 # Searching by tag: every installed source's genre filter, merged into one list of titles with the tag.
 shot 19-tag-search 60 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSearchSheet -PoyomiSearchTags "Romance"
+# The idle search sheet with a recent search longer than the screen: it must truncate, with the sheet still in bounds.
+shot 20-search-long-recent 40 -PoyomiDemo -PoyomiInstallSource multi.mangadex -PoyomiSeedRecentSearch "The Girls Who Traumatized Me Keep Glancing at Me, but Alas, It's Too Late" -PoyomiSearchSheet
+# Discover narrowed to one source's own tags, under its search field.
+shot 21-discover-tags 50 -PoyomiDemo -PoyomiTab discover -PoyomiInstallSource multi.mangadex -PoyomiDiscoverTags "Romance"
 
 # Optional screen recording of the library re-deal animation (RECORD_VIDEO=1).
 if [ -n "${RECORD_VIDEO:-}" ]; then

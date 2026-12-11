@@ -195,11 +195,20 @@ struct ProgressBar: View {
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
+    /// A subview's size, never wider than the row: a chip longer than the screen (a long title) is offered the row's
+    /// width so its text truncates, instead of making the whole layout wider than its container.
+    private func size(of subview: LayoutSubview, maxWidth: CGFloat) -> CGSize {
+        let natural = subview.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, natural.width > maxWidth else { return natural }
+        let fitted = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        return CGSize(width: min(fitted.width, maxWidth), height: fitted.height)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, width: CGFloat = 0
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = size(of: subview, maxWidth: maxWidth)
             if x > 0 && x + size.width > maxWidth {
                 x = 0
                 y += rowHeight + spacing
@@ -209,13 +218,13 @@ struct FlowLayout: Layout {
             rowHeight = max(rowHeight, size.height)
             width = max(width, x - spacing)
         }
-        return CGSize(width: width, height: y + rowHeight)
+        return CGSize(width: min(width, maxWidth), height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = size(of: subview, maxWidth: bounds.width)
             if x > bounds.minX && x + size.width > bounds.maxX {
                 x = bounds.minX
                 y += rowHeight + spacing
@@ -240,6 +249,8 @@ struct TagChip: View {
         HStack(spacing: 5) {
             if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .bold)) }
             Text(text).font(Theme.ui(13, .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(filled ? Theme.ink : tint)
         .padding(.horizontal, 12)
