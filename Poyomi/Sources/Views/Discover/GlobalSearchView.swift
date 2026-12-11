@@ -84,6 +84,8 @@ struct GlobalSearchResults: View {
             }
             content
         }
+            // Never wider than the host: a long chip or title truncates rather than pushing the sheet off screen.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .animation(reduceMotion ? Theme.fade : .spring(response: 0.45, dampingFraction: 0.85), value: isIdle)
             .onAppear {
                 // Also resumes the sources interrupted when a page was pushed on top.

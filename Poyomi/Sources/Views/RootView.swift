@@ -225,6 +225,8 @@ struct RootView: View {
     private func applyLaunchOptions() {
         guard !didApplyLaunchOptions else { return }
         didApplyLaunchOptions = true
+        // `-PoyomiSeedRecentSearch "title"`: a recent search to show in the idle search sheet (CI screenshots).
+        if let recent = LaunchOptions.value(after: "-PoyomiSeedRecentSearch") { AppSettings.rememberSourceSearch(recent) }
         if let raw = LaunchOptions.value(after: "-PoyomiTab") {
             // Desk and Insights were tabs once; they now open from Library.
             switch raw {

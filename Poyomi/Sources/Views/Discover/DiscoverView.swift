@@ -23,8 +23,10 @@ struct DiscoverView: View {
     @State private var generation = 0
     @State private var showManager = false
     @State private var websiteURL: URL?
-    /// Genre filters per source key, for the Tags button beside the search field.
+    /// Genre filters per source key, for the Tags row under the search field.
     @State private var tagFilters: [String: [TagFilter]] = [:]
+    /// The tags each source's results are narrowed to, remembered per source key like the listing.
+    @State private var selectedTags: [String: TagSelection] = [:]
     @State private var showTags = false
     @FocusState private var searchFocused: Bool
     @Namespace private var sourcePill
@@ -32,8 +34,12 @@ struct DiscoverView: View {
 
     private var source: InstalledSource? { sources.selectedSource }
     private var context: BrowseContext? {
-        source.map { BrowseContext(sourceKey: $0.key, listingID: selectedListingIDs[$0.key], query: submittedQuery) }
+        source.map { BrowseContext(sourceKey: $0.key, listingID: selectedListingIDs[$0.key], query: submittedQuery,
+                                   tags: selectedTags[$0.key] ?? TagSelection()) }
     }
+    /// The selected source's genre filters, empty while loading or when it has none.
+    private var currentFilters: [TagFilter] { source.flatMap { tagFilters[$0.key] } ?? [] }
+    private var currentTags: TagSelection { source.flatMap { selectedTags[$0.key] } ?? TagSelection() }
     /// Listings of the selected source only (static + dynamic, as reported by the engine).
     private var listings: [SourceListing] { source.flatMap { sources.listingsBySource[$0.key] } ?? [] }
     private var providesHome: Bool { source.flatMap { sources.capabilitiesBySource[$0.key]?.providesHome } ?? false }
@@ -57,21 +63,25 @@ struct DiscoverView: View {
                         .padding(.horizontal, 20)
                 } else {
                     sourcePicker
-                    HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                         searchField
-                        if let source, let filters = tagFilters[source.key], !filters.isEmpty {
-                            CircleIconButton(symbol: "tag", size: 52) { showTags = true }
-                                .accessibilityLabel("Browse \(source.name) by tag")
-                                .transition(.scale.combined(with: .opacity))
+                        if !currentFilters.isEmpty {
+                            // The source's own tags: they narrow the grid below, together with any typed title.
+                            TagBar(selection: currentTags, tint: Theme.amber, onPick: { showTags = true }, onRemove: { tag in
+                                var next = currentTags
+                                next.remove(tag)
+                                setTags(next)
+                            })
+                            .transition(.opacity)
                         }
                     }
                     .padding(.horizontal, 20)
-                    .animation(.snappy, value: source.flatMap { tagFilters[$0.key]?.isEmpty == false } ?? false)
+                    .animation(.snappy, value: currentFilters.isEmpty)
                     if !trimmedQuery.isEmpty && GlobalSearchModel.eligibleSources(sources).count > 1 {
                         searchAllRow
                             .padding(.horizontal, 20)
                     }
-                    if submittedQuery.isEmpty && tabs.count > 1 {
+                    if submittedQuery.isEmpty && currentTags.isEmpty && tabs.count > 1 {
                         listingPicker
                     }
                     content
@@ -90,15 +100,16 @@ struct DiscoverView: View {
             guard let source, tagFilters[source.key] == nil else { return }
             let filters = await sources.tagFilters(for: source)
             tagFilters[source.key] = filters
+            applyLaunchTags(source: source, filters: filters)
         }
         .sheet(isPresented: $showTags) {
             if let source {
                 let filters = tagFilters[source.key] ?? []
-                TagPickerSheet(options: SourceTags.catalog([filters]), selection: TagSelection(),
-                               title: "Browse by tag",
-                               subtitle: filters.contains(where: \.canExclude) ? "\(source.name). Tap to include, hold to leave out."
+                TagPickerSheet(options: SourceTags.catalog([filters]), selection: currentTags,
+                               title: "\(source.name) tags",
+                               subtitle: filters.contains(where: \.canExclude) ? "Tap to include, hold to leave out."
                                    : "Titles on \(source.name) with every tag you pick.") { selection in
-                    openTagResults(selection, source: source, filters: filters)
+                    setTags(selection)
                 }
             }
         }
@@ -223,13 +234,19 @@ struct DiscoverView: View {
                     onClear: { withAnimation(.snappy) { submittedQuery = "" } })
     }
 
-    /// Shows the source's titles with the picked tags, as a pushed grid like a home page's filter shortcut.
-    private func openTagResults(_ selection: TagSelection, source: InstalledSource, filters: [TagFilter]) {
-        guard !selection.isEmpty, let values = SourceTags.values(for: selection, in: filters) else { return }
-        // After the sheet has gone, so the push isn't dropped.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            router.push(.sourceResults(SourceResultsRoute(sourceKey: source.key, title: selection.summary, kind: .filters(values))))
-        }
+    /// Narrows the selected source's grid to these tags (with any typed title), or back to its listings when empty.
+    private func setTags(_ selection: TagSelection) {
+        guard let source, selection != currentTags else { return }
+        withAnimation(.snappy) { selectedTags[source.key] = selection.isEmpty ? nil : selection }
+    }
+
+    /// `-PoyomiDiscoverTags "Romance,Comedy"`: opens Discover with the source's grid narrowed to tags (CI screenshots).
+    private func applyLaunchTags(source: InstalledSource, filters: [TagFilter]) {
+        guard selectedTags[source.key] == nil, !filters.isEmpty,
+              let raw = LaunchOptions.value(after: "-PoyomiDiscoverTags") else { return }
+        let tags = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !tags.isEmpty else { return }
+        selectedTags[source.key] = TagSelection(included: tags)
     }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -321,7 +338,7 @@ struct DiscoverView: View {
             SourceHomeView(source: source, layout: home) { websiteURL = $0 }
                 .padding(.top, 4)
         } else if results.isEmpty && !loading {
-            Text(submittedQuery.isEmpty ? "This listing is empty." : "No results for “\(submittedQuery)”.")
+            Text(emptyMessage)
                 .font(Theme.ui(15))
                 .foregroundStyle(Theme.secondaryText)
                 .frame(maxWidth: .infinity)
@@ -346,6 +363,16 @@ struct DiscoverView: View {
         }
     }
 
+    private var emptyMessage: String {
+        let tags = currentTags
+        switch (submittedQuery.isEmpty, tags.isEmpty) {
+        case (true, true): return "This listing is empty."
+        case (false, true): return "No results for “\(submittedQuery)”."
+        case (true, false): return "No titles tagged \(tags.summary)."
+        case (false, false): return "No results for “\(submittedQuery)” tagged \(tags.summary)."
+        }
+    }
+
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: 100, maximum: 170), spacing: 14, alignment: .top)]
     }
@@ -367,6 +394,19 @@ struct DiscoverView: View {
         challengeSite = nil
         defer { if context == ctx { loading = false } }
         do {
+            if !ctx.tags.isEmpty {
+                let result = try await taggedPage(source, ctx, page: 1)
+                guard !Task.isCancelled, context == ctx else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    home = nil
+                    results = result.entries
+                    page = 1
+                    hasNextPage = result.hasNextPage
+                    loadedContext = ctx
+                    generation += 1
+                }
+                return
+            }
             let metadata = try await sources.metadata(for: source)
             let listings = metadata.listings ?? []
             let homeAvailable = metadata.capabilities?.providesHome ?? false
@@ -413,7 +453,8 @@ struct DiscoverView: View {
         defer { loadingMore = false }
         let plan = BrowsePlan.make(query: ctx.query, selectedListingID: ctx.listingID, listings: sources.listingsBySource[source.key] ?? [])
         do {
-            let result = try await sources.browse(source, plan: plan, page: page + 1)
+            let result = ctx.tags.isEmpty ? try await sources.browse(source, plan: plan, page: page + 1)
+                : try await taggedPage(source, ctx, page: page + 1)
             // The user may have switched source, listing or query while this page loaded.
             guard context == ctx, loadedContext == ctx else { return }
             let known = Set(results.map(\.key))
@@ -424,6 +465,21 @@ struct DiscoverView: View {
             guard context == ctx, !(error is CancellationError) else { return }
             hasNextPage = false
         }
+    }
+}
+
+/// A tag the source has no way to search for (e.g. two tags from a list that takes only one).
+private struct UnsupportedTagsError: LocalizedError {
+    var errorDescription: String? { "This source can’t search for these tags together. Try removing one." }
+}
+
+private extension DiscoverView {
+    /// One page of the source's titles with the context's tags, and its typed title when there is one.
+    func taggedPage(_ source: InstalledSource, _ ctx: BrowseContext, page: Int) async throws -> MangaPageResult {
+        let filters: [TagFilter]
+        if let known = tagFilters[source.key] { filters = known } else { filters = await sources.tagFilters(for: source) }
+        guard let values = SourceTags.values(for: ctx.tags, in: filters) else { throw UnsupportedTagsError() }
+        return try await sources.search(source, query: ctx.query, filters: values, page: page)
     }
 }
 
