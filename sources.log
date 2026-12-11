@@ -1,0 +1,13 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-11 03:20:34.571 E  Poyomi[32381:16aac] [com.pogopocoyo.poyomi:sources] en.comix list listing=Trending Webtoon page=1 failed after 453ms: Main module not found
+2026-12-11 03:21:32.286 Df Poyomi[34692:18119] [com.pogopocoyo.poyomi:sources] en.weebcentral home hit a bot check at https://weebcentral.com/
+2026-12-11 03:23:17.813 E  Poyomi[39212:1ab82] [com.pogopocoyo.poyomi:sources] en.comix list default page=1 failed after 1901ms: Main module not found
+2026-12-11 03:23:19.240 E  Poyomi[39212:1ab82] [com.pogopocoyo.poyomi:sources] en.comix list listing=Trending Webtoon page=1 failed after 461ms: Main module not found
+2026-12-11 03:25:53.441 E  Poyomi[46605:1efc5] [com.pogopocoyo.poyomi:sources] en.comix list listing=Trending Webtoon page=1 failed after 510ms: Main module not found
+2026-12-11 03:26:57.613 E  Poyomi[49436:20b8e] [com.pogopocoyo.poyomi:sources] en.comix search query=one piece page=1 failed after 2686ms: Main module not found
+2026-12-11 03:26:57.807 Df Poyomi[49436:20b8e] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=one piece page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&text=one%20piece
+2026-12-11 03:28:16.599 E  Poyomi[53020:22b9e] [com.pogopocoyo.poyomi:sources] en.comix search query=frieren page=1 failed after 3764ms: Main module not found
+2026-12-11 03:28:16.887 Df Poyomi[53020:22b9e] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=frieren page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&text=frieren
+2026-12-11 03:29:26.602 E  Poyomi[55726:244b5] [com.pogopocoyo.poyomi:sources] en.comix search query=<tags> tags page=1 failed after 3313ms: Main module not found
+2026-12-11 03:29:26.794 Df Poyomi[55726:244b5] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=<tags> tags page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&included_tag=Romance
+2026-12-11 03:31:39.433 E  Poyomi[59755:26ae9] [com.pogopocoyo.poyomi:sources] multi.mangadex home failed after 81ms: Source returned error -3. CancelledCancelledCancelledCancelledError: RequestError(RequestError)
