@@ -289,6 +289,7 @@ struct ReaderView: View {
     @Environment(HistoryStore.self) private var history
     @Environment(\.dismiss) private var dismiss
     @Environment(\.poyomiReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = ReaderModel()
     /// Incognito when the reader opened: nothing is recorded (history, position, finished chapters). Fixed for the
     /// whole visit, so switching it in Settings meanwhile can't leave half a chapter recorded.
@@ -309,6 +310,8 @@ struct ReaderView: View {
     @State private var settings = ReaderSettings.load()
     @State private var showSettings = false
     @State private var autoScrolling = false
+    @State private var autoScroll = ReaderAutoScroll()
+    @State private var tapScrollTask: Task<Void, Never>?
     /// Content offset the invisible webtoon scroll marker sits at.
     @State private var scrollMarkerY: CGFloat = 0
     @State private var scrollTracker = WebtoonScrollTracker()
@@ -393,6 +396,8 @@ struct ReaderView: View {
             openChapter(index, startPage: page)
         }
         .onDisappear {
+            stopAutoScroll()
+            tapScrollTask?.cancel()
             model.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
             // Page positions are noted aside while reading; the library shows them from here on.
@@ -404,8 +409,11 @@ struct ReaderView: View {
         .onChange(of: page) { _, newValue in pageChanged(newValue) }
         .onChange(of: chromeVisible) { _, visible in
             // Showing the controls (a tap, or the settings sheet) pauses auto-scroll.
-            if visible { autoScrolling = false }
+            if visible { stopAutoScroll() }
         }
+        .onChange(of: settings.autoScrollSpeed) { _, speed in autoScroll.speed = speed }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { stopAutoScroll() } }
+        .onChange(of: showSettings) { _, showing in if showing { stopAutoScroll() } }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
             SourceWebsiteView(url: item.url)
         }
@@ -467,7 +475,13 @@ struct ReaderView: View {
                     }
                     .scrollTargetLayout()
                     .background {
-                        // Tracks the scroll offset for tap zones and auto-scroll without re-rendering on every frame.
+                        ReaderAutoScrollProbe(driver: autoScroll)
+                            .frame(width: 1, height: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    .background {
+                        // Tracks the scroll offset for tap zones without re-rendering on every frame.
                         GeometryReader { content in
                             Color.clear.onChange(of: content.frame(in: WebtoonScrollTracker.space).minY, initial: true) { _, minY in
                                 scrollTracker.offset = -minY
@@ -475,7 +489,7 @@ struct ReaderView: View {
                         }
                     }
                     .overlay(alignment: .top) {
-                        // iOS 17's ScrollView can only scroll to a view, not to an offset: tap zones and auto-scroll
+                        // iOS 17's ScrollView can only scroll to a view, not to an offset: for tap zones,
                         // move this marker to the wanted offset, then scroll to it.
                         Color.clear
                             .frame(width: 1, height: 1)
@@ -490,10 +504,6 @@ struct ReaderView: View {
                 .onTapGesture(coordinateSpace: .global) { location in
                     let frame = geo.frame(in: .global)
                     webtoonTap((location.y - frame.minY) / max(frame.height, 1), viewport: frame.height, proxy: proxy)
-                }
-                .task(id: autoScrolling) {
-                    guard autoScrolling else { return }
-                    await runAutoScroll(proxy: proxy)
                 }
                 .onAppear {
                     if pendingStart > 0 {
@@ -711,8 +721,7 @@ struct ReaderView: View {
                             // Pausing is a tap anywhere on the page, which also brings this bar back.
                             Button {
                                 Haptics.tap()
-                                autoScrolling = true
-                                chromeVisible = false
+                                startAutoScroll()
                             } label: {
                                 Label("Auto-scroll", systemImage: "play.fill")
                                     .font(Theme.ui(12, .bold))
@@ -723,6 +732,9 @@ struct ReaderView: View {
                             }
                             .buttonStyle(PressableStyle(scale: 0.9))
                         }
+                    }
+                    if mode == .webtoon {
+                        autoScrollSpeedControl(compact: true)
                     }
                     HStack(spacing: 12) {
                         chapterButton("backward.end.fill", enabled: index > 0) { openChapter(index - 1, startPage: 0) }
@@ -809,7 +821,7 @@ struct ReaderView: View {
     private func webtoonTap(_ fraction: CGFloat, viewport: CGFloat, proxy: ScrollViewProxy) {
         if autoScrolling {
             // Any tap pauses auto-scroll and brings the controls back.
-            autoScrolling = false
+            stopAutoScroll()
             if !chromeVisible { toggleChrome() }
             return
         }
@@ -824,36 +836,55 @@ struct ReaderView: View {
     }
 
     private func scrollWebtoon(to offset: CGFloat, proxy: ScrollViewProxy, animation: Animation) {
+        tapScrollTask?.cancel()
         scrollMarkerY = max(0, offset)
-        Task { @MainActor in
+        tapScrollTask = Task { @MainActor in
             // Let SwiftUI lay the marker out at its new offset before scrolling to it.
             try? await Task.sleep(for: .milliseconds(20))
+            guard !Task.isCancelled, !autoScrolling, mode == .webtoon else { return }
             withAnimation(animation) { proxy.scrollTo(WebtoonScrollTracker.marker, anchor: .top) }
         }
     }
 
-    /// Scrolls at `autoScrollSpeed` in chained one-second linear legs. A finger on the screen interrupts a leg and the
-    /// end of the chapter cuts one short; either way the offset ends up off course, which stops auto-scroll.
-    private func runAutoScroll(proxy: ScrollViewProxy) async {
-        let leg = 1.0
-        var expected = scrollTracker.offset
-        while autoScrolling, !Task.isCancelled {
-            let distance = CGFloat(settings.autoScrollSpeed * leg)
-            let current = scrollTracker.offset
-            if abs(current - expected) > max(24, distance * 0.4) {
-                autoScrolling = false
-                return
+    private func startAutoScroll() {
+        tapScrollTask?.cancel()
+        guard autoScroll.start(speed: settings.autoScrollSpeed, onFinish: { reachedEnd in
+            autoScrolling = false
+            if reachedEnd { chromeVisible = true }
+        }) else { return }
+        autoScrolling = true
+        chromeVisible = false
+    }
+
+    private func stopAutoScroll() {
+        autoScroll.stop()
+        autoScrolling = false
+    }
+
+    private func autoScrollSpeedControl(compact: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 2 : 10) {
+            HStack {
+                Text("Auto-scroll speed")
+                    .font(Theme.ui(compact ? 12 : 15, .semibold))
+                    .foregroundStyle(Theme.paper)
+                Spacer()
+                Text("\(Int(settings.autoScrollSpeed)) pt/s")
+                    .font(Theme.ui(12, .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.secondaryText)
             }
-            expected = current + distance
-            scrollWebtoon(to: expected, proxy: proxy, animation: .linear(duration: leg))
-            try? await Task.sleep(for: .seconds(leg))
+            Slider(value: globalBinding(\.autoScrollSpeed), in: ReaderSettings.autoScrollRange, step: 5)
+                .tint(Theme.amber)
+                .accessibilityLabel("Auto-scroll speed")
+                .accessibilityValue("\(Int(settings.autoScrollSpeed)) points per second")
         }
     }
 
     // MARK: Settings
 
     private func setMode(_ newValue: ReaderMode) {
-        autoScrolling = false
+        stopAutoScroll()
+        tapScrollTask?.cancel()
         withAnimation(.easeInOut) { mode = newValue }
         pendingStart = min(page, max(0, pageCount - 1))
         if let bookID { library.setReadingMode(newValue, for: bookID) }
@@ -1015,18 +1046,7 @@ struct ReaderView: View {
 
                 if mode == .webtoon {
                     settingsSection("Auto-scroll") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Speed").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.paper)
-                                Spacer()
-                                Text("\(Int(settings.autoScrollSpeed)) pt/s")
-                                    .font(Theme.ui(13, .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(Theme.secondaryText)
-                            }
-                            Slider(value: globalBinding(\.autoScrollSpeed), in: ReaderSettings.autoScrollRange, step: 5)
-                                .tint(Theme.amber)
-                        }
+                        autoScrollSpeedControl()
                         .card(padding: 16, radius: 22)
                     }
                 }
@@ -1081,7 +1101,8 @@ struct ReaderView: View {
         webtoonPosition = nil
         pendingStart = startPage
         chapterOpened = Date()
-        autoScrolling = false
+        stopAutoScroll()
+        tapScrollTask?.cancel()
         scrollMarkerY = 0
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
         let local = downloads.localChapter(sourceKey: source.key, mangaKey: manga.key, chapterKey: chapters[newIndex].key)
