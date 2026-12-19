@@ -1,0 +1,7 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-19 17:37:27.290 Df Poyomi[28498:1490e] [com.pogopocoyo.poyomi:sources] en.weebcentral home hit a bot check at https://weebcentral.com/
+2026-12-19 17:39:02.024 E  Poyomi[33021:17266] [com.pogopocoyo.poyomi:sources] en.comix details x0ynk failed after 2950ms: comix.ws is asking for a quick browser check. Open the website, complete it, then try again.
+2026-12-19 17:42:19.404 Df Poyomi[42116:1c7fd] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=one piece page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&text=one%20piece
+2026-12-19 17:43:33.137 Df Poyomi[45771:1e969] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=frieren page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&text=frieren
+2026-12-19 17:45:24.259 Df Poyomi[48683:204cf] [com.pogopocoyo.poyomi:sources] en.weebcentral search query=<tags> tags page=1 hit a bot check at https://weebcentral.com/search/data?limit=24&offset=0&display_mode=Full+Display&included_tag=Romance
+2026-12-19 17:47:59.066 E  Poyomi[52538:22a73] [com.pogopocoyo.poyomi:sources] multi.mangadex home failed after 83ms: Source returned error -3. CancelledCancelledCancelledCancelledError: RequestError(RequestError)
