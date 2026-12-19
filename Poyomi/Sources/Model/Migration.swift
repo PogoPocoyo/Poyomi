@@ -111,6 +111,7 @@ enum Migration {
         }
 
         var link = SeriesLink(sourceKey: source.key, sourceName: source.name, manga: manga.withoutChapters)
+        link.chapterPreferences = series.chapterPreferences
         link.chapters = newList
         link.chapterCount = newList.count
         var seen = Set<String>()

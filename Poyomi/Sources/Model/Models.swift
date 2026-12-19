@@ -81,6 +81,7 @@ struct Shelf: Codable, Identifiable, Hashable {
     var name: String
     var symbol: String
     var hue: Double
+    var rule: ShelfRule? = nil
 
     var color: Color { Color(hue: hue, saturation: 0.45, brightness: 0.92) }
 
@@ -139,8 +140,9 @@ struct Book: Codable, Identifiable, Hashable {
     var progress: Double {
         if status == .finished { return 1 }
         if let series {
-            guard series.chapterCount > 0 else { return 0 }
-            return min(1, Double(series.readChapters.count) / Double(series.chapterCount))
+            let counts = series.chapterTotals
+            guard counts.total > 0 else { return 0 }
+            return min(1, Double(counts.read) / Double(counts.total))
         }
         guard let total = pageCount, total > 0 else { return 0 }
         return min(1, max(0, Double(currentPage) / Double(total)))
@@ -234,6 +236,7 @@ struct BackupPreferences: Codable, Equatable {
     var invertTaps: Bool? = nil
     var brightness: Double? = nil
     var filter: String? = nil
+    var continuous: Bool? = nil
     var keepScreenOn: Bool? = nil
     var autoScrollSpeed: Double? = nil
     var spreads: String? = nil
@@ -255,7 +258,7 @@ extension BackupPreferences {
             try? container.decodeIfPresent(T.self, forKey: key)
         }
         self.init(fit: value(.fit), cropBorders: value(.cropBorders), upscale: value(.upscale), tapZones: value(.tapZones), invertTaps: value(.invertTaps),
-                  brightness: value(.brightness), filter: value(.filter), keepScreenOn: value(.keepScreenOn),
+                  brightness: value(.brightness), filter: value(.filter), continuous: value(.continuous), keepScreenOn: value(.keepScreenOn),
                   autoScrollSpeed: value(.autoScrollSpeed), spreads: value(.spreads), deleteAfterReading: value(.deleteAfterReading),
                   downloadsWifiOnly: value(.downloadsWifiOnly), imageCacheLimit: value(.imageCacheLimit),
                   reduceMotion: value(.reduceMotion), libraryGrid: value(.libraryGrid), librarySort: value(.librarySort))
@@ -266,7 +269,7 @@ extension BackupPreferences {
         let reader = ReaderSettings.load(from: defaults)
         return BackupPreferences(
             fit: reader.fit.rawValue, cropBorders: reader.cropBorders, upscale: reader.upscale, tapZones: reader.tapZones, invertTaps: reader.invertTaps,
-            brightness: reader.brightness, filter: reader.filter.rawValue, keepScreenOn: reader.keepScreenOn,
+            brightness: reader.brightness, filter: reader.filter.rawValue, continuous: reader.continuous, keepScreenOn: reader.keepScreenOn,
             autoScrollSpeed: reader.autoScrollSpeed, spreads: reader.spreads.rawValue, deleteAfterReading: reader.deleteAfterReading,
             downloadsWifiOnly: defaults.bool(forKey: AppSettings.downloadsWifiOnlyKey),
             imageCacheLimit: AppSettings.imageCacheLimit(in: defaults).rawValue,
@@ -287,6 +290,7 @@ extension BackupPreferences {
             reader.brightness = min(max(brightness, ReaderSettings.brightnessRange.lowerBound), ReaderSettings.brightnessRange.upperBound)
         }
         if let filter = filter.flatMap(ReaderFilter.init(rawValue:)) { reader.filter = filter }
+        if let continuous { reader.continuous = continuous }
         if let keepScreenOn { reader.keepScreenOn = keepScreenOn }
         if let autoScrollSpeed, autoScrollSpeed.isFinite {
             reader.autoScrollSpeed = min(max(autoScrollSpeed, ReaderSettings.autoScrollRange.lowerBound), ReaderSettings.autoScrollRange.upperBound)

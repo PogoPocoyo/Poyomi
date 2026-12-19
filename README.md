@@ -11,15 +11,18 @@ A personal library for iPhone and iPad — books, manga, manhwa and manhua in on
 - **Discover** — Install Aidoku-compatible `.aix` sources from community repositories or add your own repository URL. Browse featured series, rankings and latest chapters where the source provides them.
 - **Search across sources** — Search by title, tags or both. Matching titles appear together so you can choose where to read. Hold a tag to exclude it on sources that support exclusions, or tap a genre on a series page to find similar titles.
 - **Library** — Pick up a recent read from the cover carousel. Switch between covers and a list, filter by status, favourites or shelf, and combine tags to show titles matching all of them.
+- **Smart shelves** — Choose **New Smart Shelf** from the Library menu. Combine reading status, favourites, tag, minimum rating, days inactive and unread chapter limits. For a binge shelf, set the minimum to 20 unread chapters. Edit the rules from the same menu.
 - **Switch sources** — Choose **Migrate to Another Source…** to preview which read chapters match and which are missing. Poyomi keeps your shelves, notes and sessions and transfers progress for matching chapters.
 
 ### Keep up with releases
 
+- **Translation groups** — Tap the sliders beside **Chapters** to rank groups for a series. Poyomi shows one release for each volume, chapter number and language by default. Turn off **Hide duplicate chapters** to see all translations. Unnumbered chapters stay separate. Add the series to your library to keep its preferences.
 - **Chapter updates** — Check the updates feed, sort by unread chapters or pull to refresh. Enable notifications or automatic downloads for new chapters. Background checks run when iOS allows them.
 - **Offline reading** — Queue chapters and open downloaded chapters without a connection. The queue survives restarts. In **Settings → Downloads & storage**, manage downloads, limit the image cache or restrict downloads to Wi-Fi.
 
 ### Customise the reader
 
+- **Continuous reading** — Scroll or swipe into the next chapter in vertical and paged modes. Poyomi starts loading it within five pages of the end, using a download when available. Locked or unavailable chapters retain manual navigation. Disable **Continuous reading** in reader settings to stop at every chapter.
 - **Vertical scrolling** — Scroll through webtoons by hand or set an auto-scroll speed.
 - **Paged reading** — Read right to left or left to right with curl, slide or fade transitions. Enable two-page spreads in landscape or all orientations. Covers and wide pages stay on their own.
 - **Controls** — Pinch or double-tap to zoom, scrub through pages, skip chapters and reverse the tap zones. Keep the screen awake while a chapter is open.

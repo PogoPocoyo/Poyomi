@@ -297,7 +297,11 @@ struct ReaderView: View {
     @State private var mode: ReaderMode
     /// The reader's position in page units, in every mode. Paged mode derives its selection (a page, or a spread) from it.
     @State private var page: Int
-    @State private var webtoonPosition: Int?
+    @State private var webtoonPosition: ReadingLocation?
+    @State private var scrollSession = UUID()
+    @State private var previous: ReaderModel?
+    @State private var upcoming: ReaderModel?
+    private var location: ReadingLocation { ReadingLocation(chapter: index, page: page) }
     @State private var chromeVisible = true
     @State private var chapterOpened = Date()
     @State private var recorded: Set<String> = []
@@ -371,6 +375,7 @@ struct ReaderView: View {
                 Group {
                     if mode == .webtoon { webtoon } else { paged }
                 }
+                .id(scrollSession)
                 .transition(.opacity)
             }
 
@@ -393,6 +398,7 @@ struct ReaderView: View {
             openChapter(index, startPage: page)
         }
         .onDisappear {
+            clearAdjacent()
             model.cancel()
             UIApplication.shared.isIdleTimerDisabled = false
             // Page positions are noted aside while reading; the library shows them from here on.
@@ -401,7 +407,24 @@ struct ReaderView: View {
             // A reading session is what fills the image cache.
             SourceImageCache.scheduleTrim()
         }
-        .onChange(of: page) { _, newValue in pageChanged(newValue) }
+        .onChange(of: location) { _, value in pageChanged(value.page) }
+        .onChange(of: model.phase) { _, phase in
+            if phase == .ready {
+                page = min(page, max(0, pageCount - 1))
+                pageChanged(page)
+            }
+        }
+        .onChange(of: upcoming?.phase) { _, phase in
+            // A slow source can finish loading after the reader reached the end card.
+            if phase == .ready, page == pageCount, pageCount > 0 {
+                let target = ReadingLocation(chapter: index + 1, page: 0)
+                if mode == .webtoon { webtoonPosition = target }
+                visit(target)
+            }
+        }
+        .onChange(of: settings.continuous) { _, enabled in
+            if enabled { preloadNext() } else { clearAdjacent() }
+        }
         .onChange(of: chromeVisible) { _, visible in
             // Showing the controls (a tap, or the settings sheet) pauses auto-scroll.
             if visible { autoScrolling = false }
@@ -455,15 +478,17 @@ struct ReaderView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(0..<pageCount, id: \.self) { i in
-                            ReaderPage(model: model, index: i, width: geo.size.width, height: geo.size.height, zoomable: false,
-                                       fit: settings.fit, cropBorders: settings.cropBorders, upscale: settings.upscale,
-                                       onRetry: { model.retry(i, source: source, sources: sources) })
-                                .id(i)
+                        ForEach(slots(paged: false)) { slot in
+                            if let buffer = slot.buffer {
+                                ReaderPage(model: buffer, index: slot.id.page, width: geo.size.width, height: geo.size.height,
+                                           zoomable: false, fit: settings.fit, cropBorders: settings.cropBorders,
+                                           upscale: settings.upscale,
+                                           onRetry: { buffer.retry(slot.id.page, source: source, sources: sources) })
+                                    .id(slot.id)
+                            } else {
+                                chapterEnd.frame(minHeight: geo.size.height * 0.6).id(slot.id)
+                            }
                         }
-                        chapterEnd
-                            .frame(minHeight: geo.size.height * 0.6)
-                            .id(pageCount)
                     }
                     .scrollTargetLayout()
                     .background {
@@ -497,64 +522,96 @@ struct ReaderView: View {
                 }
                 .onAppear {
                     if pendingStart > 0 {
-                        let target = min(pendingStart, max(0, pageCount - 1))
+                        let target = ReadingLocation(chapter: index, page: min(pendingStart, max(0, pageCount - 1)))
                         DispatchQueue.main.async { proxy.scrollTo(target, anchor: .top) }
                     }
                     pendingStart = 0
                 }
                 .onChange(of: webtoonPosition) { _, newValue in
-                    if let newValue { page = min(newValue, pageCount) }
+                    if let newValue { visit(newValue) }
                 }
             }
         }
         .ignoresSafeArea()
     }
 
-    /// Pages, or spreads, then the chapter end. Tags are page indices, or spread indices while spreads are on.
+    /// Each paged slot is anchored to its first page, including when spreads are active.
     /// A paging scroll view rather than a page-style TabView: an animated selection change on a TabView that
     /// gets interrupted (a quick second tap or swipe) could leave it resting halfway between two pages.
     private var paged: some View {
         GeometryReader { geo in
-            let layout = spreadLayout
-            let slots = (layout?.spreads.count ?? pageCount) + 1
+            let items = slots(paged: true)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
-                        ForEach(0..<slots, id: \.self) { slot in
-                            pagedSlot(slot, layout: layout, size: geo.size)
+                        ForEach(items) { slot in
+                            pagedSlot(slot, size: geo.size)
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .pageTurn(turnStyle)
                                 .environment(\.layoutDirection, .leftToRight)
-                                .id(slot)
+                                .id(slot.id)
                         }
                     }
                     .scrollTargetLayout()
                 }
                 .scrollTargetBehavior(.paging)
-                .scrollPosition(id: Binding(get: { Optional(selection(showing: page)) },
-                                            set: { newValue in if let newValue { select(newValue) } }))
+                .scrollPosition(id: Binding(get: { Optional(pagedLocation) },
+                                            set: { value in if let value, value != pagedLocation { visit(value) } }))
                 .scrollIndicators(.hidden)
-                .onAppear { proxy.scrollTo(selection(showing: page)) }
+                .onAppear { proxy.scrollTo(pagedLocation) }
             }
             .environment(\.layoutDirection, mode == .rightToLeft ? .rightToLeft : .leftToRight)
             // Slots switch between page and spread indices when spreads turn on or off (often mid-rotation); a fresh
             // scroll view starts from `page` instead of reporting its old index, which would mean something else now.
-            .id(layout != nil)
+            .id(spreadsActive)
         }
         .ignoresSafeArea()
     }
 
-    /// One paged slot: a page, a spread, or the chapter end after the last one.
-    @ViewBuilder
-    private func pagedSlot(_ slot: Int, layout: SpreadLayout?, size: CGSize) -> some View {
-        if let layout {
-            if slot < layout.spreads.count {
-                spreadPage(layout.spreads[slot], size: size)
+    private struct Slot: Identifiable {
+        let id: ReadingLocation
+        let buffer: ReaderModel?
+        let pair: [Int]?
+    }
+
+    /// Adjacent pages share one scroll view. Each chapter still owns its load window and spread layout.
+    private func slots(paged: Bool) -> [Slot] {
+        var result: [Slot] = []
+        func append(_ buffer: ReaderModel, at position: Int) {
+            if paged, let layout = layout(for: buffer) {
+                for pair in layout.spreads {
+                    let id = ReadingLocation(chapter: position, page: pair[0])
+                    result.append(Slot(id: id, buffer: buffer, pair: pair))
+                }
             } else {
-                chapterEnd
+                for i in buffer.pages.indices {
+                    result.append(Slot(id: ReadingLocation(chapter: position, page: i), buffer: buffer, pair: nil))
+                }
             }
-        } else if slot < pageCount {
-            singlePage(slot, size: size)
+        }
+        if let previous { append(previous, at: index - 1) }
+        append(model, at: index)
+        if let upcoming, upcoming.phase == .ready {
+            append(upcoming, at: index + 1)
+        } else {
+            result.append(Slot(id: ReadingLocation(chapter: index, page: pageCount), buffer: nil, pair: nil))
+        }
+        return result
+    }
+
+    private var pagedLocation: ReadingLocation {
+        let first = spreadLayout.map { $0.firstPage(of: $0.spreadIndex(containing: page)) } ?? page
+        return ReadingLocation(chapter: index, page: first)
+    }
+
+    @ViewBuilder
+    private func pagedSlot(_ slot: Slot, size: CGSize) -> some View {
+        if let buffer = slot.buffer {
+            if let pair = slot.pair, pair.count == 2 {
+                spreadPage(pair, size: size, model: buffer)
+            } else {
+                singlePage(slot.id.page, size: size, model: buffer)
+            }
         } else {
             chapterEnd
         }
@@ -563,7 +620,7 @@ struct ReaderView: View {
     /// The page-turn animation; Calm motion keeps the plain slide.
     private var turnStyle: PageTurnStyle? { reduceMotion ? nil : settings.pageTurn }
 
-    private func singlePage(_ i: Int, size: CGSize) -> some View {
+    private func singlePage(_ i: Int, size: CGSize, model: ReaderModel) -> some View {
         ReaderPage(model: model, index: i, width: size.width, height: size.height, zoomable: true,
                    fit: settings.fit, cropBorders: settings.cropBorders, upscale: settings.upscale,
                    onRetry: { model.retry(i, source: source, sources: sources) },
@@ -571,14 +628,14 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    private func spreadPage(_ spread: [Int], size: CGSize) -> some View {
+    private func spreadPage(_ spread: [Int], size: CGSize, model: ReaderModel) -> some View {
         if spread.count == 2 {
             ReaderSpread(model: model, pages: spread, rightToLeft: mode == .rightToLeft, width: size.width, height: size.height,
                          cropBorders: settings.cropBorders, upscale: settings.upscale,
                          onRetry: { model.retry($0, source: source, sources: sources) },
                          onTap: { fraction in pagedTap(fraction) })
         } else {
-            singlePage(spread.first ?? 0, size: size)
+            singlePage(spread.first ?? 0, size: size, model: model)
         }
     }
 
@@ -589,31 +646,14 @@ struct ReaderView: View {
 
     /// How pages pair up, or nil when paged mode shows one page at a time. Recomputed as wide pages turn up;
     /// everything is kept in page units, so the current page survives re-pairing and rotation.
-    private var spreadLayout: SpreadLayout? {
+    private var spreadLayout: SpreadLayout? { layout(for: model) }
+
+    private func layout(for model: ReaderModel) -> SpreadLayout? {
         guard spreadsActive else { return nil }
         let pages = model.pages
         // Text pages scroll, so they stay alone like wide ones.
         return SpreadLayout(pageCount: pages.count, isWide: { model.isWide($0) || pages[$0].text != nil })
     }
-
-    /// The paged selection that shows `page`: the spread holding it, or the page itself.
-    private func selection(showing page: Int) -> Int {
-        spreadLayout?.spreadIndex(containing: page) ?? page
-    }
-
-    /// Moves `page` to a paged selection made by a swipe or tap.
-    private func select(_ selection: Int) {
-        guard let layout = spreadLayout else {
-            page = selection
-            return
-        }
-        // A page scrubbed to inside the visible spread stays as it is.
-        guard layout.spreadIndex(containing: page) != selection else { return }
-        page = layout.firstPage(of: selection)
-    }
-
-    /// The chapter-end slot's selection.
-    private var pagedEnd: Int { spreadLayout?.spreads.count ?? pageCount }
 
     /// "12 / 40", or "12–13 / 40" while a spread shows two pages.
     private var pageLabel: String {
@@ -702,8 +742,8 @@ struct ReaderView: View {
                             .foregroundStyle(Theme.paper)
                             .contentTransition(.numericText(value: Double(page)))
                         Spacer()
-                        if let bookID, let book = library.book(bookID), let series = book.series, series.chapterCount > 0 {
-                            Text("\(series.readChapters.count)/\(series.chapterCount) chapters")
+                        if let bookID, let book = library.book(bookID), let series = book.series, series.chapterTotals.total > 0 {
+                            Text("\(series.chapterTotals.read)/\(series.chapterTotals.total) chapters")
                                 .font(Theme.ui(12, .medium))
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -784,7 +824,7 @@ struct ReaderView: View {
         guard target != page else { return }
         Haptics.select()
         // Paged mode follows `page`, showing the spread that holds it when spreads are on.
-        if mode == .webtoon { webtoonPosition = target }
+        if mode == .webtoon { webtoonPosition = ReadingLocation(chapter: index, page: target) }
         page = target
     }
 
@@ -799,10 +839,10 @@ struct ReaderView: View {
 
     /// Moves one page, or one spread, within the chapter plus the trailing chapter-end slot.
     private func turnPage(by delta: Int) {
-        let current = selection(showing: page)
-        let target = min(max(current + delta, 0), pagedEnd)
-        guard target != current else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { select(target) }
+        let items = slots(paged: true)
+        guard let current = items.firstIndex(where: { $0.id == pagedLocation }),
+              items.indices.contains(current + delta) else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { visit(items[current + delta].id) }
     }
 
     /// A tap on the vertical reader; `fraction` is measured from the top of the screen.
@@ -856,6 +896,7 @@ struct ReaderView: View {
         autoScrolling = false
         withAnimation(.easeInOut) { mode = newValue }
         pendingStart = min(page, max(0, pageCount - 1))
+        webtoonPosition = location
         if let bookID { library.setReadingMode(newValue, for: bookID) }
     }
 
@@ -929,6 +970,11 @@ struct ReaderView: View {
                 settingsSection("Reading mode") {
                     ReaderOptionPicker(options: ReaderMode.allCases, selection: mode,
                                        title: { $0.title }, symbol: { $0.symbol }, onSelect: { setMode($0) })
+                }
+
+                settingsSection("Chapters") {
+                    settingToggle("Continuous reading", subtitle: "Load the next chapter as you approach the end",
+                                  symbol: "infinity", isOn: globalBinding(\.continuous))
                 }
 
                 settingsSection("Page") {
@@ -1071,8 +1117,61 @@ struct ReaderView: View {
         }
     }
 
+    private func clearAdjacent() {
+        previous?.cancel()
+        upcoming?.cancel()
+        previous = nil
+        upcoming = nil
+    }
+
+    private func preloadNext() {
+        guard upcoming == nil,
+              let next = location.nextToLoad(in: chapters, pageCount: pageCount, enabled: settings.continuous) else { return }
+        let buffer = ReaderModel()
+        let local = downloads.localChapter(sourceKey: source.key, mangaKey: manga.key, chapterKey: chapters[next].key)
+        buffer.load(source: source, manga: manga, chapter: chapters[next], sources: sources, startPage: 0, local: local)
+        upcoming = buffer
+    }
+
+    /// Only a visible scroll target changes history. Preloading alone never starts a session.
+    private func visit(_ target: ReadingLocation) {
+        guard model.phase == .ready, chapters.indices.contains(target.chapter) else { return }
+        if target.chapter == index {
+            guard target.page <= pageCount else { return }
+            page = target.page
+            return
+        }
+        guard settings.continuous, abs(target.chapter - index) == 1 else { return }
+        let forward = target.chapter > index
+        guard let buffer = forward ? upcoming : previous, buffer.phase == .ready,
+              buffer.pages.indices.contains(target.page) else { return }
+        if forward {
+            // A fast flick may cross the final page without making it a scroll target.
+            if !recorded.contains(chapters[index].key) { pageChanged(pageCount - 1) }
+            previous?.cancel()
+            previous = model
+            upcoming = nil
+        } else {
+            upcoming?.cancel()
+            upcoming = model
+            previous = nil
+        }
+        model = buffer
+        index = target.chapter
+        page = target.page
+        chapterOpened = Date()
+        SourceImageCache.scheduleTrim()
+        // The last chapter is still scrollable. Keep its files until it leaves the window.
+        let retained = [index - 1, index, index + 1].filter { chapters.indices.contains($0) }.map { chapters[$0].key }
+        purgeFinishedDownloads(keeping: nil, alsoKeeping: Set(retained))
+    }
+
     private func openChapter(_ newIndex: Int, startPage: Int) {
         guard chapters.indices.contains(newIndex) else { return }
+        clearAdjacent()
+        model.cancel()
+        model = ReaderModel()
+        scrollSession = UUID()
         purgeFinishedDownloads(keeping: chapters[newIndex].key)
         // Long sessions fill the image cache; keep it near its limit between chapters, not only when the reader closes.
         if newIndex != index { SourceImageCache.scheduleTrim() }
@@ -1092,8 +1191,9 @@ struct ReaderView: View {
     }
 
     private func pageChanged(_ newValue: Int) {
-        model.focus(newValue)
         guard let chapter, pageCount > 0 else { return }
+        model.focus(newValue)
+        preloadNext()
         if chromeVisible && newValue > 0 && newValue < pageCount { chromeVisible = false }
         // A spread has both its pages on screen, so progress counts the later one.
         let shown = spreadLayout.map { $0.lastPage(of: $0.spreadIndex(containing: newValue)) } ?? newValue
@@ -1103,7 +1203,7 @@ struct ReaderView: View {
         }
         if shown >= pageCount - 1 && !recorded.contains(chapter.key) {
             recorded.insert(chapter.key)
-            if model.isLocal && ReaderSettings.load().deleteAfterReading { finishedDownloads.insert(chapter.key) }
+            if !incognito && model.isLocal && ReaderSettings.load().deleteAfterReading { finishedDownloads.insert(chapter.key) }
             if let bookID, !incognito {
                 library.recordChapter(bookID, chapter: chapter, pages: pageCount, duration: Date().timeIntervalSince(chapterOpened))
             }
@@ -1111,8 +1211,8 @@ struct ReaderView: View {
     }
 
     /// Deletes finished downloads, except the chapter about to be shown (its files may still be loading).
-    private func purgeFinishedDownloads(keeping key: String?) {
-        let targets = finishedDownloads.filter { $0 != key }
+    private func purgeFinishedDownloads(keeping key: String?, alsoKeeping: Set<String> = []) {
+        let targets = finishedDownloads.filter { $0 != key && !alsoKeeping.contains($0) }
         guard !targets.isEmpty else { return }
         downloads.deleteChapters(Array(targets), sourceKey: source.key, mangaKey: manga.key)
         finishedDownloads.subtract(targets)

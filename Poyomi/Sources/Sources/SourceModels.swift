@@ -368,6 +368,7 @@ struct SeriesLink: Codable, Hashable {
     // Everything below is optional so library files written by older builds still decode.
     /// The last chapter list fetched for this series, so it can be browsed offline.
     var chapters: [SourceChapter]?
+    var chapterPreferences: ChapterPreferences?
     /// Chapter keys already known when the series was last checked; chapters outside this set are "new".
     /// `nil` means no baseline yet: the next check records one without reporting anything.
     var knownChapterKeys: [String]?
@@ -384,19 +385,14 @@ struct SeriesLink: Codable, Hashable {
     /// Chapters (in reading order) the reader hasn't finished.
     var unreadChapters: [SourceChapter] {
         guard let chapters else { return [] }
-        let read = Set(readChapters)
-        return chapters.readingOrder.filter { !read.contains($0.key) }
+        let selection = ChapterSelection(chapters.readingOrder, preferences: preferences)
+        let read = selection.readKeys(readChapters)
+        return selection.chapters.filter { !read.contains($0.key) }
     }
 
-    /// Unread count: exact when the chapter list is stored, estimated from counts otherwise.
     var unreadCount: Int {
-        if let chapters {
-            // Counted without putting the list in reading order: tiles and the unread sort ask for this often.
-            guard !readChapters.isEmpty else { return chapters.count }
-            let read = Set(readChapters)
-            return chapters.reduce(0) { read.contains($1.key) ? $0 : $0 + 1 }
-        }
-        return max(0, chapterCount - readChapters.count)
+        let counts = chapterTotals
+        return max(0, counts.total - counts.read)
     }
 
     /// Keys of chapters found by update checks that the reader hasn't opened yet.

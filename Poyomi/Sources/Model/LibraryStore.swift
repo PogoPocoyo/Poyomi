@@ -122,7 +122,7 @@ final class LibraryStore {
         books.filter { $0.status == .wantToRead }.sorted { $0.dateAdded > $1.dateAdded }
     }
 
-    func books(on shelf: Shelf) -> [Book] { books.filter { $0.shelfIDs.contains(shelf.id) } }
+    func books(on shelf: Shelf) -> [Book] { books.filter { shelf.contains($0) } }
 
     // MARK: Mutations
 
@@ -267,10 +267,10 @@ final class LibraryStore {
             if let chapters = manga.chapters {
                 series.chapterCount = chapters.count
                 series.chapters = chapters
-                if let fresh = UpdateDiff.newChapters(known: series.knownChapterKeys, fetched: chapters) {
-                    let unread = fresh.filter { !series.readChapters.contains($0.key) }
-                    found = UpdateDiff.entries(for: unread, bookID: book.id, at: date)
-                }
+                let selection = ChapterSelection(chapters.readingOrder, preferences: series.preferences)
+                var keys = Set(selection.newReleases(known: series.knownChapterKeys, read: series.readChapters).map(\.key))
+                let fresh = chapters.filter { keys.remove($0.key) != nil }
+                found = UpdateDiff.entries(for: fresh, bookID: book.id, at: date)
                 series.knownChapterKeys = UpdateDiff.baseline(known: series.knownChapterKeys, fetched: chapters)
                 series.lastChecked = date
             }
@@ -363,6 +363,10 @@ final class LibraryStore {
         if changed { scheduleSave() }
     }
 
+    func setChapterPreferences(_ preferences: ChapterPreferences, for bookID: UUID) {
+        update(bookID) { $0.series?.chapterPreferences = preferences }
+    }
+
     func setAutoDownload(_ enabled: Bool, for bookID: UUID) {
         update(bookID) { $0.series?.autoDownload = enabled }
     }
@@ -393,9 +397,11 @@ final class LibraryStore {
 
     /// Marks a chapter finished and logs it as a reading session so stats and streaks include comics.
     func recordChapter(_ bookID: UUID, chapter: SourceChapter, pages: Int, duration: TimeInterval) {
-        markUpdatesSeen(Set(updates.filter { $0.bookID == bookID && $0.chapterKey == chapter.key }.map(\.id)))
+        guard let link = book(bookID)?.series else { return }
+        let releases = ChapterSelection(link.chapters ?? [], preferences: link.preferences).releases(of: [chapter.key])
+        markUpdatesSeen(Set(updates.filter { $0.bookID == bookID && releases.contains($0.chapterKey) }.map(\.id)))
         update(bookID) { book in
-            guard var series = book.series, !series.readChapters.contains(chapter.key) else { return }
+            guard var series = book.series, releases.isDisjoint(with: series.readChapters) else { return }
             series.readChapters.append(chapter.key)
             book.series = series
             let pageCount = max(1, pages)
@@ -414,7 +420,8 @@ final class LibraryStore {
             if read {
                 for key in keys where !series.readChapters.contains(key) { series.readChapters.append(key) }
             } else {
-                series.readChapters.removeAll { keys.contains($0) }
+                let releases = ChapterSelection(series.chapters ?? [], preferences: series.preferences).releases(of: keys)
+                series.readChapters.removeAll { releases.contains($0) }
             }
             book.series = series
         }
@@ -431,6 +438,16 @@ final class LibraryStore {
         return shelf
     }
 
+    func saveSmartShelf(_ shelf: Shelf) {
+        guard shelf.rule?.valid == true else { return }
+        if let index = shelves.firstIndex(where: { $0.id == shelf.id }) {
+            shelves[index] = shelf
+        } else {
+            shelves.append(shelf)
+        }
+        scheduleSave()
+    }
+
     func renameShelf(_ id: UUID, to name: String) {
         guard let index = shelves.firstIndex(where: { $0.id == id }) else { return }
         shelves[index].name = name
@@ -444,6 +461,7 @@ final class LibraryStore {
     }
 
     func toggle(_ shelfID: UUID, for bookID: UUID) {
+        guard shelves.first(where: { $0.id == shelfID })?.rule == nil else { return }
         update(bookID) { book in
             if let i = book.shelfIDs.firstIndex(of: shelfID) { book.shelfIDs.remove(at: i) } else { book.shelfIDs.append(shelfID) }
         }

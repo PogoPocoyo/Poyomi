@@ -166,7 +166,7 @@ struct DeskView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     if let series = book.series {
-                        statLine(symbol: "square.stack.3d.up", text: "\(series.readChapters.count) of \(series.chapterCount) chapters")
+                        statLine(symbol: "square.stack.3d.up", text: "\(series.chapterTotals.read) of \(series.chapterTotals.total) chapters")
                         if let last = series.lastChapterTitle {
                             statLine(symbol: "bookmark", text: last)
                         }

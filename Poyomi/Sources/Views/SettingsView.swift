@@ -227,6 +227,7 @@ struct SettingsView: View {
             }
             divider
             Group {
+                toggleRow("infinity", "Continuous reading", subtitle: "Load the next chapter as you approach the end", isOn: readerBinding(\.continuous))
                 toggleRow("lightbulb", "Keep screen on", subtitle: "While a chapter is open", isOn: readerBinding(\.keepScreenOn))
                 divider
                 autoScrollRow

@@ -80,6 +80,7 @@ struct ReaderSettings: Equatable {
     /// 0.3...1. Values below 1 dim the page with a black overlay.
     var brightness: Double = 1
     var filter: ReaderFilter = .none
+    var continuous = true
     var keepScreenOn = true
     /// Points per second for vertical auto-scroll.
     var autoScrollSpeed: Double = 60
@@ -101,6 +102,7 @@ struct ReaderSettings: Equatable {
         static let invert = "reader.invertTaps"
         static let brightness = "reader.brightness"
         static let filter = "reader.filter"
+        static let continuous = "reader.continuous"
         static let keepScreenOn = "reader.keepScreenOn"
         static let autoScroll = "reader.autoScrollSpeed"
         static let deleteAfterReading = "downloads.deleteAfterReading"
@@ -120,6 +122,7 @@ struct ReaderSettings: Equatable {
             settings.brightness = min(max(defaults.double(forKey: Key.brightness), brightnessRange.lowerBound), brightnessRange.upperBound)
         }
         if let raw = defaults.string(forKey: Key.filter), let filter = ReaderFilter(rawValue: raw) { settings.filter = filter }
+        if defaults.object(forKey: Key.continuous) != nil { settings.continuous = defaults.bool(forKey: Key.continuous) }
         if defaults.object(forKey: Key.keepScreenOn) != nil { settings.keepScreenOn = defaults.bool(forKey: Key.keepScreenOn) }
         if defaults.object(forKey: Key.autoScroll) != nil {
             settings.autoScrollSpeed = min(max(defaults.double(forKey: Key.autoScroll), autoScrollRange.lowerBound), autoScrollRange.upperBound)
@@ -139,6 +142,7 @@ struct ReaderSettings: Equatable {
         defaults.set(invertTaps, forKey: Key.invert)
         defaults.set(brightness, forKey: Key.brightness)
         defaults.set(filter.rawValue, forKey: Key.filter)
+        defaults.set(continuous, forKey: Key.continuous)
         defaults.set(keepScreenOn, forKey: Key.keepScreenOn)
         defaults.set(autoScrollSpeed, forKey: Key.autoScroll)
         defaults.set(deleteAfterReading, forKey: Key.deleteAfterReading)
