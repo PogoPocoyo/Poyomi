@@ -125,7 +125,8 @@ struct ReaderSettings: Equatable {
         if defaults.object(forKey: Key.continuous) != nil { settings.continuous = defaults.bool(forKey: Key.continuous) }
         if defaults.object(forKey: Key.keepScreenOn) != nil { settings.keepScreenOn = defaults.bool(forKey: Key.keepScreenOn) }
         if defaults.object(forKey: Key.autoScroll) != nil {
-            settings.autoScrollSpeed = min(max(defaults.double(forKey: Key.autoScroll), autoScrollRange.lowerBound), autoScrollRange.upperBound)
+            let savedSpeed = defaults.double(forKey: Key.autoScroll)
+            if savedSpeed.isFinite { settings.autoScrollSpeed = min(max(savedSpeed, autoScrollRange.lowerBound), autoScrollRange.upperBound) }
         }
         if defaults.object(forKey: Key.deleteAfterReading) != nil { settings.deleteAfterReading = defaults.bool(forKey: Key.deleteAfterReading) }
         if let raw = defaults.string(forKey: Key.spreads), let spreads = ReaderSpreads(rawValue: raw) { settings.spreads = spreads }
