@@ -251,6 +251,8 @@ struct ResumeReaderView: View {
         let key = entry.chapter.key
         var list = [entry.chapter]
         if let chapters, chapters.contains(where: { $0.key == key }) { list = chapters }
+        // Keep the exact historical release for the saved page, then follow preferred releases.
+        list = ChapterSelection(list, preferences: book?.series?.preferences ?? ChapterPreferences(), pinned: key).chapters
         let point = HistoryLog.resumePoint(for: entry, in: list) ?? (0, 0)
         target = (manga, list, point.index, point.page)
     }

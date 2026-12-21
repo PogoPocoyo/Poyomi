@@ -374,7 +374,7 @@ struct BookDetailView: View {
             Text("Shelves").sectionTitle()
             FlowLayout(spacing: 8) {
                 ForEach(library.shelves) { shelf in
-                    let member = book.shelfIDs.contains(shelf.id)
+                    let member = shelf.contains(book)
                     Button {
                         Haptics.select()
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { library.toggle(shelf.id, for: book.id) }
@@ -382,6 +382,7 @@ struct BookDetailView: View {
                         TagChip(text: shelf.name, symbol: member ? "checkmark" : shelf.symbol, tint: shelf.color, filled: member)
                     }
                     .buttonStyle(PressableStyle(scale: 0.9))
+                    .disabled(shelf.rule != nil)
                 }
                 Button { showNewShelf = true } label: {
                     TagChip(text: "New shelf", symbol: "plus", tint: Theme.secondaryText)

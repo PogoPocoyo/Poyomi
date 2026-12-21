@@ -208,6 +208,7 @@ enum LibraryMerge {
         link.knownChapterKeys = unionKeys(existing.knownChapterKeys, incoming.knownChapterKeys)
         if incomingListIsNewer { link.lastChecked = incoming.lastChecked }
 
+        link.chapterPreferences = existing.chapterPreferences ?? incoming.chapterPreferences
         link.readingMode = existing.readingMode ?? incoming.readingMode
         link.autoDownload = existing.autoDownload ?? incoming.autoDownload
         link.fitMode = existing.fitMode ?? incoming.fitMode

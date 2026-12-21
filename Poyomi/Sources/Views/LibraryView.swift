@@ -55,6 +55,7 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     @State private var showNewShelf = false
     @State private var newShelfName = ""
+    @State private var editingSmartShelf: Shelf?
     @State private var shelfToDelete: Shelf?
     @State private var bookToDelete: Book?
     @State private var confettiTrigger = 0
@@ -144,6 +145,12 @@ struct LibraryView: View {
         } message: {
             Text("Shelves group books any way you like — moods, seasons, book clubs.")
         }
+        .sheet(item: $editingSmartShelf) { draft in
+            SmartShelfEditor(shelf: draft) { saved in
+                library.saveSmartShelf(saved)
+                filter = .shelf(saved.id)
+            }
+        }
         .confirmationDialog("Delete shelf?", isPresented: Binding(get: { shelfToDelete != nil }, set: { if !$0 { shelfToDelete = nil } }),
                             titleVisibility: .visible, presenting: shelfToDelete) { shelf in
             Button("Delete “\(shelf.name)”", role: .destructive) {
@@ -184,7 +191,8 @@ struct LibraryView: View {
         case .status(let status): result = result.filter { $0.status == status }
         case .comics: result = result.filter(\.isSeries)
         case .favorites: result = result.filter(\.isFavorite)
-        case .shelf(let id): result = result.filter { $0.shelfIDs.contains(id) }
+        case .shelf(let id):
+            if let shelf = library.shelves.first(where: { $0.id == id }) { result = library.books(on: shelf) }
         }
         let trimmed = query.trimmingCharacters(in: .whitespaces).lowercased()
         if !trimmed.isEmpty {
@@ -210,7 +218,7 @@ struct LibraryView: View {
         case .author: result.sort { $0.authorLine.localizedCaseInsensitiveCompare($1.authorLine) == .orderedAscending }
         case .rating:
             return result.map { ($0, $0.rating, $0.lastActivity) }.sorted { ($0.1, $0.2) > ($1.1, $1.2) }.map(\.0)
-        case .progress: result.sort { $0.progress > $1.progress }
+        case .progress: return result.map { ($0, $0.progress) }.sorted { $0.1 > $1.1 }.map(\.0)
         case .unread:
             return result.map { ($0, $0.series?.unreadCount ?? 0, $0.lastActivity) }.sorted { ($0.1, $0.2) > ($1.1, $1.2) }.map(\.0)
         }
@@ -354,6 +362,7 @@ struct LibraryView: View {
                 Button { router.push(.desk) } label: { Label("Reading Desk", systemImage: "book.pages") }
             }
             Section {
+                smartShelfActions
                 Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus.rectangle.on.rectangle") }
                 if library.books.isEmpty {
                     Button { library.loadSamples() } label: { Label("Load Sample Library", systemImage: "sparkles") }
@@ -497,7 +506,7 @@ struct LibraryView: View {
 
     private func flowCaption(_ book: Book) -> String {
         if let series = book.series {
-            return series.lastChapterTitle ?? "\(series.readChapters.count)/\(series.chapterCount) chapters"
+            return series.lastChapterTitle ?? "\(series.chapterTotals.read)/\(series.chapterTotals.total) chapters"
         }
         return "\(Int((book.progress * 100).rounded()))% · \(book.authors.first ?? "")"
     }
@@ -558,6 +567,19 @@ struct LibraryView: View {
         .padding(.horizontal, 20)
     }
 
+    @ViewBuilder private var smartShelfActions: some View {
+        Button {
+            editingSmartShelf = Shelf(name: "", symbol: "wand.and.stars", hue: 0.72, rule: ShelfRule())
+        } label: { Label("New Smart Shelf…", systemImage: "wand.and.stars") }
+        if library.shelves.contains(where: { $0.rule != nil }) {
+            Menu("Edit Smart Shelf…") {
+                ForEach(library.shelves.filter { $0.rule != nil }) { shelf in
+                    Button(shelf.name) { editingSmartShelf = shelf }
+                }
+            }
+        }
+    }
+
     private var moreFiltersMenu: some View {
         Menu {
             Picker("Show", selection: Binding(get: { filter }, set: { newValue in
@@ -576,6 +598,7 @@ struct LibraryView: View {
                     }
                 } label: { Label("Delete Shelf", systemImage: "trash") }
             }
+            smartShelfActions
             Button { showNewShelf = true } label: { Label("New Shelf…", systemImage: "plus") }
         } label: {
             Image(systemName: "ellipsis")
@@ -684,9 +707,9 @@ struct LibraryView: View {
         } label: {
             Label(book.isFavorite ? "Remove Favorite" : "Favorite", systemImage: book.isFavorite ? "heart.slash" : "heart")
         }
-        if !library.shelves.isEmpty {
+        if library.shelves.contains(where: { $0.rule == nil }) {
             Menu {
-                ForEach(library.shelves) { shelf in
+                ForEach(library.shelves.filter { $0.rule == nil }) { shelf in
                     Button { library.toggle(shelf.id, for: book.id) } label: {
                         Label(shelf.name, systemImage: book.shelfIDs.contains(shelf.id) ? "checkmark" : shelf.symbol)
                     }
@@ -861,7 +884,7 @@ struct BookTile: View {
                     if let series = book.series {
                         HStack(spacing: 3) {
                             Image(systemName: "square.stack.3d.up.fill").font(.system(size: 8, weight: .bold))
-                            Text(series.chapterCount > 0 ? "\(series.readChapters.count)/\(series.chapterCount)" : "Series")
+                            Text(series.chapterTotals.total > 0 ? "\(series.chapterTotals.read)/\(series.chapterTotals.total)" : "Series")
                                 .font(Theme.ui(10, .bold))
                                 .monospacedDigit()
                         }

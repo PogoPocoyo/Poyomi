@@ -48,8 +48,16 @@ struct SeriesDetailView: View {
     /// Reading order and the read set, worked out once per change instead of on every access: the page redraws
     /// on each download progress tick, and long series have thousands of chapters.
     @State private var memo = SeriesMemo()
-    private var chapters: [SourceChapter] { memo.readingOrder(current.chapters ?? []) }
-    private var readKeys: Set<String> { memo.readSet(book?.series?.readChapters ?? []) }
+    @State private var showChapterOptions = false
+    @State private var previewPreferences = ChapterPreferences()
+    private var preferences: ChapterPreferences { book?.series?.preferences ?? previewPreferences }
+    private var selection: ChapterSelection {
+        let local: Set<String> = errorMessage == nil ? [] : downloads.downloadedKeys(sourceKey: sourceKey, mangaKey: current.key)
+        return memo.selection(current.chapters ?? [], preferences: preferences, local: local)
+    }
+    private var chapters: [SourceChapter] { selection.chapters }
+    private var readKeys: Set<String> { memo.readSet(book?.series?.readChapters ?? [], selection: selection) }
+    private var resumeKey: String? { book?.series?.lastChapterKey.map(selection.key) }
     private var tint: Color { book?.tint ?? Theme.ember }
 
     /// The chapter list saved with the library entry, else the downloaded chapters, for browsing without the source.
@@ -67,8 +75,9 @@ struct SeriesDetailView: View {
 
     /// Found by an update check and not read yet. Opening the series doesn't clear this; reading the chapter does.
     private func isNew(_ chapter: SourceChapter) -> Bool {
-        guard let book, let series = book.series else { return false }
-        return series.isNew(chapter, in: library.updates, bookID: book.id)
+        guard let book, !readKeys.contains(chapter.key) else { return false }
+        let plan = selection
+        return library.updates.contains { $0.bookID == book.id && plan.key($0.chapterKey) == chapter.key }
     }
 
     private func downloadState(_ chapter: SourceChapter) -> DownloadState? {
@@ -150,6 +159,12 @@ struct SeriesDetailView: View {
         }
         .sheet(item: Binding(get: { websiteURL.map(IdentifiedURL.init) }, set: { websiteURL = $0?.url })) { item in
             SourceWebsiteView(url: item.url)
+        }
+        .sheet(isPresented: $showChapterOptions) {
+            ChapterPreferencesView(draft: preferences, chapters: current.chapters ?? []) { value in
+                previewPreferences = value
+                if let book { library.setChapterPreferences(value, for: book.id) }
+            }
         }
         .sheet(item: $migration, onDismiss: followMigration) { request in
             MigrationView(request: request) { migratedRoute = $0 }
@@ -478,8 +493,8 @@ struct SeriesDetailView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 if !chapters.isEmpty {
-                    if let series = book?.series, series.chapterCount > 0, !series.readChapters.isEmpty {
-                        statPill("book.pages", "\(series.readChapters.count)/\(series.chapterCount) read")
+                    if let series = book?.series, series.chapterTotals.total > 0, !series.readChapters.isEmpty {
+                        statPill("book.pages", "\(series.chapterTotals.read)/\(series.chapterTotals.total) read")
                     } else {
                         statPill("book.pages", "\(chapters.count) chapters")
                     }
@@ -574,7 +589,7 @@ struct SeriesDetailView: View {
     private var volumesStrip: some View {
         let groups = volumes
         let readSet = readKeys
-        let currentKey = book?.series?.lastChapterKey
+        let currentKey = resumeKey
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text(hasVolumeNumbers ? "Volumes" : "Parts").sectionLabel()
@@ -752,11 +767,11 @@ struct SeriesDetailView: View {
         let chapters = chapters
         let readKeys = readKeys
         guard !chapters.isEmpty else { return nil }
-        if let series = book?.series, let last = series.lastChapterKey, let index = chapters.firstIndex(where: { $0.key == last }) {
+        if let series = book?.series, let last = resumeKey, let index = chapters.firstIndex(where: { $0.key == last }) {
             if readKeys.contains(last), index + 1 < chapters.count {
                 return (index + 1, 0, "Continue · \(chapters[index + 1].shortTitle)")
             }
-            return (index, series.lastPage, "Continue · \(chapters[index].shortTitle)")
+            return (index, series.lastChapterKey == last ? series.lastPage : 0, "Continue · \(chapters[index].shortTitle)")
         }
         if let firstUnread = chapters.firstIndex(where: { !readKeys.contains($0.key) }), !readKeys.isEmpty {
             return (firstUnread, 0, "Continue · \(chapters[firstUnread].shortTitle)")
@@ -769,7 +784,8 @@ struct SeriesDetailView: View {
         adding = true
         var coverData: Data?
         if let url = current.cover { coverData = await sources.coverData(sourceKey, url: url) }
-        _ = library.addSeries(current, source: source, coverData: coverData)
+        let id = library.addSeries(current, source: source, coverData: coverData)
+        if previewPreferences != ChapterPreferences() { library.setChapterPreferences(previewPreferences, for: id) }
         adding = false
         Haptics.success()
     }
@@ -803,6 +819,10 @@ struct SeriesDetailView: View {
                 Text("Chapters").sectionLabel()
                 Spacer()
                 if !chapters.isEmpty {
+                    Button { showChapterOptions = true } label: {
+                        Image(systemName: "slider.horizontal.3").frame(width: 32, height: 44)
+                    }
+                    .accessibilityLabel("Chapter options and translation groups")
                     if book == nil { downloadsMenu(label: compactDownloadIcon) }
                     Button {
                         Haptics.select()
@@ -880,14 +900,13 @@ struct SeriesDetailView: View {
                 if let errorMessage { savedChaptersNotice(errorMessage) }
                 let chapters = chapters
                 let readKeys = readKeys
-                let series = book?.series
                 let ordered = Array(chapters.enumerated())
                 let sorted = newestFirst ? Array(ordered.reversed()) : ordered
                 let display = showAllChapters ? sorted : Array(sorted.prefix(Self.chapterPreviewCount))
                 LazyVStack(spacing: 8) {
                     ForEach(display, id: \.element.id) { index, chapter in
                         ChapterRow(chapter: chapter, read: readKeys.contains(chapter.key),
-                                   current: series?.lastChapterKey == chapter.key, tint: tint,
+                                   current: resumeKey == chapter.key, tint: tint,
                                    download: downloadState(chapter), isNew: isNew(chapter))
                             .onTapGesture {
                                 // The reader needs the installed source, even for downloaded chapters.
@@ -1001,7 +1020,7 @@ struct SeriesDetailView: View {
             return true
         }.map(\.key))
         let picked = DownloadPlan.chapters(toDownload: chapters, read: readKeys, skipping: busy,
-                                           from: limit == nil ? nil : book?.series?.lastChapterKey, limit: limit)
+                                           from: limit == nil ? nil : resumeKey, limit: limit)
         guard !picked.isEmpty else {
             Haptics.warning()
             return
@@ -1088,22 +1107,27 @@ struct ChapterRow: View {
 @MainActor
 private final class SeriesMemo {
     private var chapterInput: [SourceChapter]?
-    private var ordered: [SourceChapter] = []
+    private var previousPreferences: ChapterPreferences?
+    private var previousLocal = Set<String>()
+    private var plan = ChapterSelection([], preferences: ChapterPreferences())
     private var readInput: [String]?
     private var readKeys: Set<String> = []
 
-    func readingOrder(_ chapters: [SourceChapter]) -> [SourceChapter] {
-        if chapterInput != chapters {
+    func selection(_ chapters: [SourceChapter], preferences: ChapterPreferences, local: Set<String>) -> ChapterSelection {
+        if chapterInput != chapters || previousPreferences != preferences || previousLocal != local {
             chapterInput = chapters
-            ordered = chapters.readingOrder
+            previousPreferences = preferences
+            previousLocal = local
+            plan = ChapterSelection(chapters.readingOrder, preferences: preferences, local: local)
+            readInput = nil
         }
-        return ordered
+        return plan
     }
 
-    func readSet(_ read: [String]) -> Set<String> {
+    func readSet(_ read: [String], selection: ChapterSelection) -> Set<String> {
         if readInput != read {
             readInput = read
-            readKeys = Set(read)
+            readKeys = selection.readKeys(read)
         }
         return readKeys
     }
